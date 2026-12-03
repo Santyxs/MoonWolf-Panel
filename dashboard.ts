@@ -3117,12 +3117,30 @@ async function runBulkAction(action: string | undefined): Promise<void> {
     if (!isApiResult(data) || data.ok !== true) {
       throw new Error(getApiError(data, 'La operación masiva falló'));
     }
-    const completed = isNumber(data['completed']) && data['completed'] > 0 ? data['completed'] : items.length;
+    const completed = isNumber(data['completed']) ? data['completed'] : 0;
     const failed = isNumber(data['failed']) ? data['failed'] : 0;
+    const results = Array.isArray(data['results']) ? data['results'] : [];
+    const firstError = results
+      .filter((entry): entry is Record<string, unknown> => isRecord(entry) && entry['ok'] === false)
+      .map(entry => {
+        const path = isString(entry['path']) ? entry['path'] : '?';
+        const error = isString(entry['error']) ? entry['error'] : 'error desconocido';
+        return `${path}: ${error}`;
+      })[0];
     clearSelectedFiles();
-    toast(`✅ ${completed} operación${completed === 1 ? '' : 'es'} completada${completed === 1 ? '' : 's'}`, 'ok');
-    if (failed > 0) toast(`⚠️ ${failed} elemento${failed === 1 ? '' : 's'} no se pudo procesar`, 'warn');
-    populateFiles(currentDir);
+    if (completed > 0) {
+      toast(`✅ ${completed} operación${completed === 1 ? '' : 'es'} completada${completed === 1 ? '' : 's'}`, 'ok');
+    }
+    if (failed > 0) {
+      toast(
+        `⚠️ ${failed} elemento${failed === 1 ? '' : 's'} no se pudo procesar${firstError ? ` (${firstError})` : ''}`,
+        'warn',
+      );
+    }
+    if (completed === 0 && failed === 0) {
+      toast('⚠️ La operación no devolvió resultados', 'warn');
+    }
+    populateFiles(currentDir, { force: true });
   } catch (error: unknown) { toast(`❌ ${(error instanceof Error ? error.message : String(error))}`, 'err'); }
 }
 function renderBreadcrumb(dir: string): void {
@@ -3308,7 +3326,7 @@ function openFileContext(event: MouseEvent, name: string, type: string, path?: s
 
       toast('✅ Operación completada', 'ok');
 
-      populateFiles(currentDir);
+      populateFiles(currentDir, { force: true });
     } catch (error: unknown) {
       toast(`❌ ${(error instanceof Error ? error.message : String(error))}`, 'err');
     }
@@ -3996,7 +4014,7 @@ async function uploadSelectedFiles(
     const totalSeconds = (Date.now() - startedAtNum) / 1000;
     finishUploadProgress(`Subida completada en ${formatDuration(totalSeconds)}`);
     toast(`✅ ${files.length} ${files.length === 1 ? 'archivo subido' : 'archivos subidos'} correctamente`, 'ok');
-    populateFiles(currentDir);
+    populateFiles(currentDir, { force: true });
   } catch (error: unknown) {
     const isCancelled = isRecord(error) && Boolean(error['isCancelled']);
     const errMsg = getErrorMessage(error, 'Error desconocido');
@@ -7383,7 +7401,7 @@ function bindFilesEvents(): void {
     }
 
     toast('✅ Creado correctamente', 'ok');
-    populateFiles(currentDir);
+    populateFiles(currentDir, { force: true });
   });
 
   $('btnEditorBack')?.addEventListener('click', closeFileEditor);
