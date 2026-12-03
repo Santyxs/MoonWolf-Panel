@@ -1,0 +1,39 @@
+name: Apply WebRTC realtime push
+on:
+  push:
+    paths:
+      - 'patches/*.b64'
+      - '.github/workflows/apply-webrtc-push.yml'
+  workflow_dispatch:
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patches
+        run: |
+          python3 << 'PY'
+          import base64, zlib, subprocess, pathlib
+          for name, dest in [('cloud', 'agent/src/cloud.rs'), ('dash', 'dashboard.ts')]:
+              data = pathlib.Path(f'patches/{name}.webrtc-push.b64').read_text().strip()
+              patch = zlib.decompress(base64.b64decode(data)).decode()
+              pathlib.Path(f'/tmp/{name}.patch').write_text(patch)
+              r = subprocess.run(['patch', '-p0', f'/tmp/{name}.patch'], capture_output=True, text=True)
+              print(name, r.returncode, r.stdout, r.stderr)
+              if r.returncode != 0:
+                  raise SystemExit(f'patch failed for {name}')
+          PY
+      - name: Commit
+        run: |
+          git config user.name "moonwolf-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add agent/src/cloud.rs dashboard.ts
+          git status
+          git commit -m "feat: WebRTC push for logs, status and stats over DataChannel" || echo no-changes
+          git push
+          # cleanup patch artifacts
+          git rm -f patches/cloud.webrtc-push.b64 patches/dash.webrtc-push.b64 .github/workflows/apply-webrtc-push.yml 2>/dev/null || true
+          git commit -m "chore: cleanup temporary WebRTC push patches" || true
+          git push || true
