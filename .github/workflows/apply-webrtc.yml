@@ -1,4 +1,4 @@
-name: Apply WebRTC files
+name: Apply WebRTC restore
 on:
   workflow_dispatch:
 jobs:
@@ -8,20 +8,158 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Rebuild and commit
+        with:
+          fetch-depth: 0
+      - name: Restore from good commit and patch
         run: |
-          python3 << 'EOF'
-          import base64, zlib, glob, os
-          def rebuild(prefix, dest):
-              parts = sorted(glob.glob(f"payloads/{prefix}_*.txt"), key=lambda p: int(p.split("_")[-1].split(".")[0]))
-              data = "".join(open(p).read().strip() for p in parts)
-              open(dest, "wb").write(zlib.decompress(base64.b64decode(data)))
-              print("wrote", dest, "from", len(parts), "parts")
-          rebuild("cloud", "agent/src/cloud.rs")
-          rebuild("dash", "dashboard.ts")
-          EOF
+          set -e
+          GOOD=e0db4d711e29014774cef9235c0c71fcdb8bf6ca
+          git show "$GOOD:agent/src/cloud.rs" > agent/src/cloud.rs
+          git show "$GOOD:dashboard.ts" > dashboard.ts
+
+          python3 << 'PY'
+          from pathlib import Path
+
+          # --- cloud.rs ---
+          p = Path('agent/src/cloud.rs')
+          t = p.read_text()
+          old_allowed = '''fn direct_route_allowed(method: &str, path: &str) -> bool {
+    if path.contains("://") || path.starts_with("//") || !path.starts_with("/api/") {
+        return false;
+    }
+    let route = path.split('?').next().unwrap_or(path);
+    [
+        ("GET", "/api/files"),
+        ("GET", "/api/files/content"),
+        ("POST", "/api/files/content"),
+        ("GET", "/api/files/download"),
+        ("POST", "/api/files/upload-chunk"),
+        ("GET", "/api/backups/download/:name"),
+    ]
+    .iter()
+    .any(|(allowed_method, pattern)| {
+        *allowed_method == method && direct_route_matches(route, pattern)
+    })
+}'''
+          new_allowed = '''fn direct_route_allowed(method: &str, path: &str) -> bool {
+    // Todas las rutas /api/* del agent local pueden ir por WebRTC.
+    // Auth sigue exigiendo el token local; solo sesiones admin abren el canal.
+    if path.contains("://") || path.starts_with("//") || !path.starts_with("/api/") {
+        return false;
+    }
+    matches!(method, "GET" | "POST" | "DELETE" | "PATCH")
+}'''
+          assert old_allowed in t, 'cloud allowed block not found'
+          t = t.replace(old_allowed, new_allowed)
+          old_method = '''    let mut builder = match request.head.method.as_str() {
+        "POST" => client.post(&url),
+        "GET" => client.get(&url),
+        _ => anyhow::bail!("Método no permitido para el canal directo"),
+    }
+    .header("Authorization", format!("Bearer {token}"))
+    .header("X-MoonWolf-Token", &token)
+    .timeout(Duration::from_secs(120));
+
+    if request.head.method == "POST" {
+        builder = builder
+            .header(reqwest::header::CONTENT_TYPE, &request.head.content_type)
+            .body(request.body);
+    }'''
+          new_method = '''    let mut builder = match request.head.method.as_str() {
+        "GET" => client.get(&url),
+        "POST" => client.post(&url),
+        "DELETE" => client.delete(&url),
+        "PATCH" => client.patch(&url),
+        _ => anyhow::bail!("Método no permitido para el canal directo"),
+    }
+    .header("Authorization", format!("Bearer {token}"))
+    .header("X-MoonWolf-Token", &token)
+    .timeout(Duration::from_secs(120));
+
+    if matches!(request.head.method.as_str(), "POST" | "PATCH" | "DELETE") && !request.body.is_empty() {
+        builder = builder
+            .header(reqwest::header::CONTENT_TYPE, &request.head.content_type)
+            .body(request.body);
+    }'''
+          assert old_method in t, 'cloud method block not found'
+          t = t.replace(old_method, new_method)
+          p.write_text(t)
+          print('patched cloud.rs')
+
+          # --- dashboard.ts ---
+          p = Path('dashboard.ts')
+          t = p.read_text()
+          old = '''function isDirectRoute(method: string, pathname: string): boolean {
+  const route = String(pathname || '').split('?')[0] ?? '';
+  return DIRECT_ROUTES.some(routeEntry =>
+    routeEntry[0] === method && pathMatchesPattern(route, routeEntry[1] ?? '')
+  );
+}'''
+          new = '''function isDirectRoute(method: string, pathname: string): boolean {
+  const route = String(pathname || '').split('?')[0] ?? '';
+  // Todo /api/* del agent va por WebRTC cuando el canal está listo.
+  // share-tokens vive en Cloud (Postgres), no en el agent.
+  if (!route.startsWith('/api/')) return false;
+  if (route.startsWith('/api/share-tokens')) return false;
+  return method === 'GET' || method === 'POST' || method === 'DELETE' || method === 'PATCH';
+}'''
+          assert old in t, 'isDirectRoute not found'
+          t = t.replace(old, new)
+          old_on = '''  dc.onopen = () => {
+    clearTimeout(direct.openTimer);
+    direct.ready = true;
+    direct.failures = 0;
+    wakeDirect();
+    addActivity('Canal directo con el Agent activo', 'ok', '⚡');
+    updateAgentStatusBadges();
+  };'''
+          new_on = '''  dc.onopen = () => {
+    clearTimeout(direct.openTimer);
+    direct.ready = true;
+    direct.failures = 0;
+    wakeDirect();
+    addActivity('Canal directo con el Agent activo', 'ok', '⚡');
+    updateAgentStatusBadges();
+    // Precarga las secciones lentas por WebRTC para que abran en <2s
+    void warmDirectCaches();
+  };'''
+          assert old_on in t, 'onopen not found'
+          t = t.replace(old_on, new_on)
+          insert_after = '''function hasResultBody(result: RpcResult | null | undefined): boolean {
+  return result?.bodyBytes !== undefined || result?.bodyBase64 !== undefined;
+}
+'''
+          warm = '''
+async function warmDirectCaches(): Promise<void> {
+  if (!directReady()) return;
+  const keys: Array<[string, string]> = [
+    ['ports', '/api/ports'],
+    ['startup', '/api/startup'],
+    ['backups', '/api/backups'],
+    ['databases:status', '/api/databases/status'],
+    ['databases', '/api/databases'],
+    ['versions:software', '/api/versions/software'],
+  ];
+  await Promise.allSettled(
+    keys.map(([cacheKey, path]) =>
+      cachedApi(cacheKey, path, undefined, VIEW_CACHE_TTL_MS, false).catch(() => null)
+    )
+  );
+}
+
+'''
+          assert insert_after in t
+          if 'async function warmDirectCaches' not in t:
+              t = t.replace(insert_after, insert_after + '\n' + warm)
+          p.write_text(t)
+          print('patched dashboard.ts')
+          PY
+
           git config user.name "moonwolf-bot"
           git config user.email "bot@users.noreply.github.com"
-          git add agent/src/cloud.rs dashboard.ts
-          git commit -m "feat: WebRTC for all agent API routes + warm cache" || true
+          # cleanup test files
+          git rm -f .moonwolf-push-test.txt .moonwolf-push-test2.txt 2>/dev/null || true
+          rm -rf payloads 2>/dev/null || true
+          git add -A
+          git commit -m "feat: WebRTC for all agent API routes + warm cache for fast loads"
           git push
