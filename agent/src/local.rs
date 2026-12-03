@@ -316,6 +316,42 @@ async fn resolve_safe(root: &Path, rel: &str) -> Result<PathBuf, String> {
         .map_err(|e| format!("tarea de ruta falló: {e}"))?
 }
 
+/// Resuelve una ruta existente. Si la capitalización no coincide (Windows),
+/// busca coincidencia case-insensitive en el directorio padre.
+async fn resolve_existing(root: &Path, rel: &str) -> Result<Option<PathBuf>, String> {
+    let full = resolve_safe(root, rel).await?;
+    if full.exists() {
+        return Ok(Some(full));
+    }
+
+    let parent = match full.parent() {
+        Some(p) => p.to_path_buf(),
+        None => return Ok(None),
+    };
+    let want = match full.file_name() {
+        Some(n) => n.to_string_lossy().to_string(),
+        None => return Ok(None),
+    };
+    if !parent.is_dir() {
+        return Ok(None);
+    }
+
+    let want_lower = want.to_lowercase();
+    let mut rd = tokio::fs::read_dir(&parent)
+        .await
+        .map_err(|e| format!("No se pudo leer el directorio: {e}"))?;
+    while let Ok(Some(ent)) = rd.next_entry().await {
+        let name = ent.file_name().to_string_lossy().to_string();
+        if name.to_lowercase() == want_lower {
+            let candidate = ent.path();
+            if candidate.exists() {
+                return Ok(Some(candidate));
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn http_client() -> &'static reqwest::Client {
     HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
@@ -805,8 +841,13 @@ async fn delete_files(
     let mut errors: Vec<String> = Vec::new();
 
     for rel in paths {
-        let path = match resolve_safe(&root, &rel).await {
-            Ok(p) => p,
+        let path = match resolve_existing(&root, &rel).await {
+            Ok(Some(p)) => p,
+            Ok(None) => {
+                // Idempotente: si ya no está, el borrado ya se cumplió.
+                deleted += 1;
+                continue;
+            }
             Err(e) => {
                 errors.push(format!("{rel}: {e}"));
                 continue;
@@ -1352,22 +1393,30 @@ async fn bulk_action(
 
     for item in &body.items {
         let result: anyhow::Result<()> = async {
-            let full = resolve_safe(&root, &item.path)
-                .await
-                .map_err(|e| anyhow::anyhow!("{}", e))?;
-            if !full.exists() {
-                anyhow::bail!("No existe");
-            }
-
             match body.action.as_str() {
                 "delete" => {
-                    if full.is_dir() {
-                        tokio::fs::remove_dir_all(&full).await?;
-                    } else {
-                        tokio::fs::remove_file(&full).await?;
+                    match resolve_existing(&root, &item.path).await {
+                        Ok(None) => {
+                            // Idempotente: ya no está en disco.
+                        }
+                        Ok(Some(full)) => {
+                            if full.is_dir() {
+                                tokio::fs::remove_dir_all(&full).await?;
+                            } else {
+                                tokio::fs::remove_file(&full).await?;
+                            }
+                        }
+                        Err(e) => anyhow::bail!("{e}"),
                     }
                 }
                 "move" => {
+                    let full = resolve_existing(&root, &item.path)
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{e}"))?
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("No existe '{}' en serverDir", item.path)
+                        })?;
+
                     let name = full
                         .file_name()
                         .map(|n| n.to_string_lossy().to_string())
@@ -1386,6 +1435,12 @@ async fn bulk_action(
                     tokio::fs::rename(&full, &dst).await?;
                 }
                 "compress" => {
+                    let full = resolve_existing(&root, &item.path)
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{e}"))?
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("No existe '{}' en serverDir", item.path)
+                        })?;
                     let name = full
                         .file_stem()
                         .map(|n| n.to_string_lossy().to_string())
