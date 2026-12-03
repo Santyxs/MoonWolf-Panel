@@ -17,7 +17,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use rand::Rng;
@@ -579,7 +579,8 @@ pub async fn check_update_once(app: Arc<RwLock<AppState>>) -> anyhow::Result<()>
     let client = UPDATE_HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .user_agent("MoonWolf-Agent")
-            .connect_timeout(Duration::from_secs(10))
+            .connect_timeout(Duration::from_secs(15))
+            .tcp_nodelay(true)
             .pool_max_idle_per_host(4)
             .build()
             .expect("reqwest client")
@@ -924,29 +925,82 @@ async fn download_and_stage(
     let client = UPDATE_HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .user_agent("MoonWolf-Agent")
-            .connect_timeout(Duration::from_secs(10))
+            .connect_timeout(Duration::from_secs(15))
+            .tcp_nodelay(true)
             .pool_max_idle_per_host(4)
             .build()
             .expect("reqwest client")
     });
-    let mut resp = client
-        .get(&info_update.download_url)
-        .send()
-        .await?
-        .error_for_status()?;
-    let total = resp.content_length().unwrap_or(info_update.size).max(1);
-    let mut file = tokio::fs::File::create(&dest).await?;
-    let mut downloaded: u64 = 0;
 
-    while let Some(chunk) = resp.chunk().await? {
-        use tokio::io::AsyncWriteExt;
-        file.write_all(&chunk).await?;
-        downloaded += chunk.len() as u64;
-        let mut s = app.write().await;
-        s.update_progress = (downloaded as f32 / total as f32).min(1.0);
+    // Descarga con 1 reintento automático si falla a mitad.
+    let mut downloaded: u64 = 0;
+    let mut total: u64 = info_update.size.max(1);
+    let mut last_err: Option<anyhow::Error> = None;
+    for attempt in 1..=2u8 {
+        if attempt > 1 {
+            let mut s = app.write().await;
+            s.add_log(
+                "warn",
+                format!("Reintentando descarga de actualización (intento {attempt}/2)…"),
+            );
+            s.update_progress = 0.0;
+            let _ = tokio::fs::remove_file(&dest).await;
+            drop(s);
+            sleep_ms(1_500).await;
+        }
+
+        let result = async {
+            let mut resp = client
+                .get(&info_update.download_url)
+                .timeout(Duration::from_secs(600))
+                .send()
+                .await?
+                .error_for_status()?;
+            total = resp.content_length().unwrap_or(info_update.size).max(1);
+            let mut file = tokio::fs::File::create(&dest).await?;
+            downloaded = 0;
+            let mut last_ui = Instant::now() - Duration::from_secs(1);
+
+            while let Some(chunk) = resp.chunk().await? {
+                use tokio::io::AsyncWriteExt;
+                file.write_all(&chunk).await?;
+                downloaded += chunk.len() as u64;
+                // Actualizar progreso como máximo ~5 veces/segundo (menos contención del lock).
+                if last_ui.elapsed() >= Duration::from_millis(200)
+                    || downloaded >= total
+                {
+                    last_ui = Instant::now();
+                    let mut s = app.write().await;
+                    s.update_progress = (downloaded as f32 / total as f32).min(1.0);
+                }
+            }
+            file.sync_all().await.ok();
+            drop(file);
+            Ok::<(), anyhow::Error>(())
+        }
+        .await;
+
+        match result {
+            Ok(()) => {
+                last_err = None;
+                break;
+            }
+            Err(e) => {
+                warn!("Descarga de actualización falló (intento {attempt}/2): {e:#}");
+                last_err = Some(e);
+            }
+        }
     }
-    file.sync_all().await.ok();
-    drop(file);
+    if let Some(e) = last_err {
+        let _ = tokio::fs::remove_file(&dest).await;
+        let mut s = app.write().await;
+        s.update_status = "error".into();
+        s.update_file = None;
+        let err_msg = format!("Error al descargar la actualización: {e:#}");
+        s.update_error = Some(err_msg.clone());
+        s.add_log("error", &err_msg);
+        anyhow::bail!("{err_msg}");
+    }
 
     let expected = match info_update.sha256.as_deref() {
         Some(e) if !e.trim().is_empty() => e.trim(),
