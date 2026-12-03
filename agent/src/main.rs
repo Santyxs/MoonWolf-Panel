@@ -2,7 +2,9 @@
 #![cfg_attr(not(windows), allow(dead_code, unused_imports))]
 
 #[cfg(not(windows))]
-compile_error!("MoonWolf Agent solo admite Windows; el acceso móvil se realiza mediante el panel web.");
+compile_error!(
+    "MoonWolf Agent solo admite Windows; el acceso móvil se realiza mediante el panel web."
+);
 
 mod cloud;
 mod local;
@@ -597,7 +599,11 @@ pub async fn check_update_once(app: Arc<RwLock<AppState>>) -> anyhow::Result<()>
         );
     };
     let tag = tag.to_owned();
-    if tag.split('.').count() != 3 || tag.split('.').any(|part| part.is_empty() || !part.chars().all(|c| c.is_ascii_digit())) {
+    if tag.split('.').count() != 3
+        || tag
+            .split('.')
+            .any(|part| part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()))
+    {
         anyhow::bail!("Release ignorado: versión de Agent no válida: {tag}");
     }
     if compare_versions(&tag, &current) != Ordering::Greater {
