@@ -15,13 +15,10 @@ jobs:
         run: |
           python3 << 'PY'
           import base64, zlib, subprocess, pathlib
-          for name, dest_check in [
-              ('patches/local.plugins-delete.b64', 'plugins_delete_post'),
-              ('patches/dash.plugins-delete.b64', '/api/plugins/delete'),
-          ]:
-              data = pathlib.Path(name).read_text().strip()
-              patch = zlib.decompress(base64.b64decode(data)).decode()
-              path = '/tmp/' + name.replace('/','_') + '.patch'
+          for name in ['patches/local.plugins-delete.b64', 'patches/dash.plugins-delete.b64']:
+              raw = pathlib.Path(name).read_text().strip()
+              patch = zlib.decompress(base64.b64decode(raw)).decode()
+              path = '/tmp/' + name.replace('/', '_') + '.patch'
               pathlib.Path(path).write_text(patch)
               r = subprocess.run(['patch', '-p0', '-i', path], capture_output=True, text=True)
               print(name, r.stdout, r.stderr)
@@ -38,6 +35,8 @@ jobs:
           git add agent/src/local.rs dashboard.ts
           git commit -m "fix(plugins): delete via POST body + resilient lookup"
           git push
-          git rm -f patches/local.plugins-delete.b64 patches/dash.plugins-delete.b64 .github/workflows/apply-plugins-delete.yml
-          git commit -m "chore: cleanup plugins-delete patch files"
-          git push
+          git rm -f patches/local.plugins-delete.b64 patches/dash.plugins-delete.b64 .github/workflows/apply-plugins-delete.yml || true
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: cleanup plugins-delete patch files"
+            git push
+          fi
