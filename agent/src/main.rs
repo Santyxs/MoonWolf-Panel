@@ -1,4 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![cfg_attr(not(windows), allow(dead_code, unused_imports))]
+
+#[cfg(not(windows))]
+compile_error!("MoonWolf Agent solo admite Windows; el acceso móvil se realiza mediante el panel web.");
 
 mod cloud;
 mod local;
@@ -256,11 +260,8 @@ fn default_java_path() -> String {
 
 impl AgentConfig {
     pub fn config_dir() -> PathBuf {
-        #[cfg(windows)]
-        {
-            if let Some(appdata) = std::env::var_os("APPDATA") {
-                return PathBuf::from(appdata).join("MoonWolf");
-            }
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            return PathBuf::from(appdata).join("MoonWolf");
         }
         home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
@@ -589,7 +590,16 @@ pub async fn check_update_once(app: Arc<RwLock<AppState>>) -> anyhow::Result<()>
         .json()
         .await?;
 
-    let tag = release.tag_name.trim_start_matches("agent-v").to_string();
+    let Some(tag) = release.tag_name.strip_prefix("agent-v") else {
+        anyhow::bail!(
+            "Release ignorado: la etiqueta {:?} no corresponde a un release del Agent",
+            release.tag_name
+        );
+    };
+    let tag = tag.to_owned();
+    if tag.split('.').count() != 3 || tag.split('.').any(|part| part.is_empty() || !part.chars().all(|c| c.is_ascii_digit())) {
+        anyhow::bail!("Release ignorado: versión de Agent no válida: {tag}");
+    }
     if compare_versions(&tag, &current) != Ordering::Greater {
         info!("Sin actualizaciones (actual v{current}, latest v{tag})");
         return Ok(());
@@ -600,9 +610,9 @@ pub async fn check_update_once(app: Arc<RwLock<AppState>>) -> anyhow::Result<()>
         .iter()
         .find(|a| {
             let n = a.name.to_lowercase();
-            n.contains("moonwolf-agent") && (n.ends_with(".exe") || n.ends_with(".zip"))
+            n.contains("moonwolf-agent") && n.ends_with(".exe")
         })
-        .ok_or_else(|| anyhow::anyhow!("No hay asset de Agent en el release"))?;
+        .ok_or_else(|| anyhow::anyhow!("No hay ejecutable Windows del Agent en el release"))?;
 
     let expected_sha256 = match release
         .assets
@@ -1186,14 +1196,6 @@ fn wait_for_pid(pid: u32) {
     std::thread::sleep(std::time::Duration::from_millis(500));
 }
 
-#[cfg(not(windows))]
-fn wait_for_pid(_pid: u32) {}
-
-#[cfg(not(windows))]
-pub async fn apply_update(_current_exe: &PathBuf, _new_exe: &PathBuf) -> anyhow::Result<()> {
-    anyhow::bail!("apply_update solo implementado en Windows por ahora");
-}
-
 #[cfg(windows)]
 fn show_windows_error_dialog(msg: &str) {
     let title: Vec<u16> = "MoonWolf Agent"
@@ -1222,14 +1224,7 @@ pub fn fatal_error(msg: &str) {
     let _ = std::fs::write(&log_path, format!("MoonWolf Agent v{VERSION}\n\n{msg}\n"));
     info!("{msg}");
 
-    #[cfg(windows)]
-    {
-        show_windows_error_dialog(msg);
-    }
-    #[cfg(not(windows))]
-    {
-        eprintln!("{msg}");
-    }
+    show_windows_error_dialog(msg);
 }
 
 #[tokio::main]
@@ -1301,7 +1296,7 @@ async fn run() -> anyhow::Result<()> {
         })
     };
 
-    #[cfg(all(feature = "gui", windows))]
+    #[cfg(feature = "gui")]
     {
         info!("Iniciando interfaz gráfica Slint…");
         if let Err(e) = gui::run(Arc::clone(&state)).await {
@@ -1312,7 +1307,7 @@ async fn run() -> anyhow::Result<()> {
         }
     }
 
-    #[cfg(any(not(feature = "gui"), not(windows)))]
+    #[cfg(not(feature = "gui"))]
     {
         info!(
             "Modo headless (la interfaz Slint solo está disponible en Windows). Ctrl+C para salir."

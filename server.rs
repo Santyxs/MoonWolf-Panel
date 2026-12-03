@@ -18,8 +18,8 @@ use axum::{
     routing::{get, patch, post},
 };
 use bytes::{Bytes, BytesMut};
-use rand::Rng;
 use hmac::{Hmac, KeyInit, Mac};
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha1::Sha1;
@@ -944,7 +944,8 @@ async fn register_socket_handlers(
                             match name {
                                 "status" => {
                                     let incoming = payload.as_str().unwrap_or("");
-                                    let current = entry.status.as_ref().and_then(Value::as_str).unwrap_or("");
+                                    let current =
+                                        entry.status.as_ref().and_then(Value::as_str).unwrap_or("");
                                     let ignore = incoming == "starting" && current == "online";
                                     if !ignore {
                                         entry.status = Some(payload.clone());
@@ -1930,7 +1931,7 @@ async fn delete_share_token(
             );
         }
     };
-    
+
     let closing: Vec<(String, String, SocketRef)> = {
         let mut panels = state.panels.lock().await;
         let ids: Vec<String> = panels
@@ -1940,7 +1941,9 @@ async fn delete_share_token(
             .collect();
         ids.into_iter()
             .filter_map(|peer_id| {
-                panels.remove(&peer_id).map(|p| (peer_id, p.agent_id, p.socket))
+                panels
+                    .remove(&peer_id)
+                    .map(|p| (peer_id, p.agent_id, p.socket))
             })
             .collect()
     };
@@ -1955,7 +1958,6 @@ async fn delete_share_token(
 }
 
 // ───────────────────────────── Static web assets ─────────────────────────────
-
 
 async fn compile_dashboard_ts() -> anyhow::Result<CompiledDashboard> {
     use tokio::process::Command;
@@ -2008,7 +2010,10 @@ async fn compile_dashboard_ts() -> anyhow::Result<CompiledDashboard> {
     }
 
     let js_bytes = tokio::fs::read(&out_path).await.map_err(|e| {
-        anyhow::anyhow!("tsc terminó bien pero no se pudo leer {}: {e}", out_path.display())
+        anyhow::anyhow!(
+            "tsc terminó bien pero no se pudo leer {}: {e}",
+            out_path.display()
+        )
     })?;
     let _ = tokio::fs::remove_dir_all(&out_dir).await;
 
@@ -2077,9 +2082,10 @@ async fn dashboard_js(
         "public, max-age=300"
     };
     let mut response = Response::new(Body::from(state.dashboard.js.clone()));
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/javascript; charset=utf-8"));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/javascript; charset=utf-8"),
+    );
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));

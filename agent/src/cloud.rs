@@ -1797,10 +1797,7 @@ fn sample_process_cpu(pid: u32, last: &mut Option<(u64, u64)>) -> Option<f64> {
         if d_wall == 0 {
             0.0
         } else {
-            #[cfg(windows)]
             let d_proc_ms = d_proc / 10_000;
-            #[cfg(not(windows))]
-            let d_proc_ms = d_proc;
             let cores = std::thread::available_parallelism()
                 .map(|n| n.get() as f64)
                 .unwrap_or(1.0)
@@ -1892,46 +1889,4 @@ fn process_cpu_time(pid: u32) -> Option<u64> {
         let u = ((user.dwHighDateTime as u64) << 32) | user.dwLowDateTime as u64;
         Some(k + u)
     }
-}
-
-#[cfg(not(windows))]
-fn system_memory() -> Option<(f64, f64)> {
-    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let mut total_kb = 0u64;
-    let mut avail_kb = 0u64;
-    for line in text.lines() {
-        if let Some(v) = line.strip_prefix("MemTotal:") {
-            total_kb = v.trim().trim_end_matches(" kB").trim().parse().unwrap_or(0);
-        } else if let Some(v) = line.strip_prefix("MemAvailable:") {
-            avail_kb = v.trim().trim_end_matches(" kB").trim().parse().unwrap_or(0);
-        }
-    }
-    if total_kb == 0 {
-        return None;
-    }
-    let total = total_kb as f64 / (1024.0 * 1024.0);
-    let used = (total_kb.saturating_sub(avail_kb)) as f64 / (1024.0 * 1024.0);
-    Some(((used * 10.0).round() / 10.0, (total * 10.0).round() / 10.0))
-}
-
-#[cfg(not(windows))]
-fn process_memory_mb(pid: u32) -> Option<u64> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    for line in text.lines() {
-        if let Some(v) = line.strip_prefix("VmRSS:") {
-            let kb: u64 = v.trim().trim_end_matches(" kB").trim().parse().ok()?;
-            return Some(kb / 1024);
-        }
-    }
-    None
-}
-
-#[cfg(not(windows))]
-fn process_cpu_time(pid: u32) -> Option<u64> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let rparen = text.rfind(')')?;
-    let fields: Vec<&str> = text[rparen + 2..].split_whitespace().collect();
-    let utime: u64 = fields.get(11)?.parse().ok()?;
-    let stime: u64 = fields.get(12)?.parse().ok()?;
-    Some((utime + stime) * 10)
 }

@@ -2144,7 +2144,7 @@ async function api(pathname: string, init: RpcInit = {}): Promise<unknown> {
   };
 }
 
-function postJSON(pathname: string, body?: unknown): Promise<unknown> {
+function postJSON(pathname: string, body?: RpcInit['body']): Promise<unknown> {
   return api(pathname, { method: 'POST', body });
 }
 
