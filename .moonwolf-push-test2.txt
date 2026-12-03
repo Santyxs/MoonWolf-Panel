@@ -1,1 +1,0 @@
-@/home/workdir/artifacts/to_push_cloud.rs
