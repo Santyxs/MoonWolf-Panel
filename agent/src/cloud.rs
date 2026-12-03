@@ -166,7 +166,6 @@ async fn send_direct_error(
     let _ = send_direct_frame(channel, send_lock, DIRECT_RES_ERR, id, message.as_bytes()).await;
 }
 
-
 async fn broadcast_direct_event(
     registry: &DirectPushRegistry,
     name: &str,
@@ -178,7 +177,10 @@ async fn broadcast_direct_event(
     };
     let sinks: Vec<(u64, Arc<dyn DataChannel>, Arc<Mutex<()>>)> = {
         let guard = registry.lock().await;
-        guard.iter().map(|s| (s.id, Arc::clone(&s.channel), Arc::clone(&s.send_lock))).collect()
+        guard
+            .iter()
+            .map(|s| (s.id, Arc::clone(&s.channel), Arc::clone(&s.send_lock)))
+            .collect()
     };
     let mut dead: Vec<u64> = Vec::new();
     for (id, channel, send_lock) in sinks {
@@ -212,8 +214,19 @@ async fn handle_direct_data_channel(
     {
         let (logs, status) = {
             let s = app.read().await;
-            let logs: Vec<_> = s.console_logs.iter().filter(|l| !l.silent).map(log_to_panel).collect();
-            let status = if s.mc_running && s.mc_ready { "online" } else if s.mc_running { "starting" } else { "offline" };
+            let logs: Vec<_> = s
+                .console_logs
+                .iter()
+                .filter(|l| !l.silent)
+                .map(log_to_panel)
+                .collect();
+            let status = if s.mc_running && s.mc_ready {
+                "online"
+            } else if s.mc_running {
+                "starting"
+            } else {
+                "offline"
+            };
             (logs, status)
         };
         if !logs.is_empty() {
@@ -363,7 +376,9 @@ async fn process_direct_http_request(
     .header("X-MoonWolf-Token", &token)
     .timeout(Duration::from_secs(120));
 
-    if matches!(request.head.method.as_str(), "POST" | "PATCH" | "DELETE") && !request.body.is_empty() {
+    if matches!(request.head.method.as_str(), "POST" | "PATCH" | "DELETE")
+        && !request.body.is_empty()
+    {
         builder = builder
             .header(reqwest::header::CONTENT_TYPE, &request.head.content_type)
             .body(request.body);
@@ -499,7 +514,12 @@ async fn handle_direct_signal(
 
             close_direct_peer(&peers, &peer_id).await;
 
-            let handler = Arc::new(DirectPeerHandler { peer_id: peer_id.clone(), socket: socket.clone(), app: Arc::clone(&app), push_registry: Arc::clone(&push_registry) });
+            let handler = Arc::new(DirectPeerHandler {
+                peer_id: peer_id.clone(),
+                socket: socket.clone(),
+                app: Arc::clone(&app),
+                push_registry: Arc::clone(&push_registry),
+            });
             let configuration = RTCConfigurationBuilder::default()
                 .with_ice_servers(direct_ice_servers(message.get("iceServers")))
                 .build();
@@ -1099,7 +1119,10 @@ async fn connect_once(
                     json!(new_logs)
                 };
                 if let Err(e) = client
-                    .emit("event", json!({ "name": event_name, "payload": payload.clone() }))
+                    .emit(
+                        "event",
+                        json!({ "name": event_name, "payload": payload.clone() }),
+                    )
                     .await
                 {
                     warn!("emit log falló: {e}");

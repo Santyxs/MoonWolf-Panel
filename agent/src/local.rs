@@ -251,7 +251,6 @@ fn json_fail(msg: &str) -> Response {
 }
 
 fn resolve_safe_sync(root: &Path, rel: &str) -> Result<PathBuf, String> {
-
     let rel = rel.trim_start_matches(['/', '\\']);
     let relative = Path::new(rel);
 
@@ -5419,7 +5418,6 @@ fn urlencoding_decode(input: &str) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
-
 
 /* ══════════════════════════════════════════════
 DATABASES
