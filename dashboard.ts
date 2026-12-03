@@ -1337,10 +1337,12 @@ async function connectCloud(manual: boolean = false): Promise<void> {
     });
 
     cloudSocket.on('status', status => {
+      if (directReady()) return;
       if (isString(status)) setStatus(status);
     });
-    cloudSocket.on('log', appendLog);
+    cloudSocket.on('log', entry => { if (directReady()) return; appendLog(entry); });
     cloudSocket.on('log_batch', entries => {
+      if (directReady()) return;
       if (Array.isArray(entries)) entries.forEach(appendLog);
     });
 
@@ -1355,7 +1357,7 @@ async function connectCloud(manual: boolean = false): Promise<void> {
       (Array.isArray(logs) ? logs : []).forEach(appendLog);
     });
 
-    cloudSocket.on('stats', updateStats);
+    cloudSocket.on('stats', data => { if (directReady()) return; updateStats(data); });
 
     cloudSocket.on('rpc_result', result => {
       if (!isRpcResult(result)) return;
@@ -1627,7 +1629,7 @@ function rpcCloud(pathname: string, init: RpcInit = {}): Promise<RpcResult> {
     : rpcCloudLegacy(pathname, init);
 }
 
-const DF = { REQ_HEAD: 1, REQ_BODY: 2, REQ_END: 3, RES_HEAD: 17, RES_BODY: 18, RES_END: 19, RES_ERR: 20 };
+const DF = { REQ_HEAD: 1, REQ_BODY: 2, REQ_END: 3, RES_HEAD: 17, RES_BODY: 18, RES_END: 19, RES_ERR: 20, PUSH: 32 };
 const DIRECT_FRAME_BYTES = 16 * 1024;
 const DIRECT_HIGH_WATER = 4 * 1024 * 1024;
 const DIRECT_OPEN_TIMEOUT_MS = 15_000;
@@ -1875,6 +1877,23 @@ async function onDirectMessage(data: ArrayBuffer | Uint8Array): Promise<void> {
   const view = new DataView(data);
   const type = view.getUint8(0);
   const id = view.getUint32(1);
+
+  if (type === DF.PUSH) {
+    try {
+      const parsed = JSON.parse(TEXT_DECODER.decode(new Uint8Array(data, 5))) as unknown;
+      if (!isRecord(parsed) || !isString(parsed['name'])) return;
+      const name = parsed['name'];
+      const payload = parsed['payload'];
+      if (name === 'log') appendLog(payload);
+      else if (name === 'log_batch') { if (Array.isArray(payload)) payload.forEach(appendLog); }
+      else if (name === 'status') { if (isString(payload)) setStatus(payload); }
+      else if (name === 'stats') updateStats(payload);
+    } catch (error) {
+      console.warn('[moonwolf] push WebRTC invalido', error);
+    }
+    return;
+  }
+
   const req = direct.reqs.get(id);
 
   if (!req) return;

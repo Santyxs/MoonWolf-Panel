@@ -41,10 +41,20 @@ const DIRECT_RES_HEAD: u8 = 17;
 const DIRECT_RES_BODY: u8 = 18;
 const DIRECT_RES_END: u8 = 19;
 const DIRECT_RES_ERR: u8 = 20;
+const DIRECT_PUSH: u8 = 32;
 const DIRECT_FRAME_BYTES: usize = 16_000;
 const DIRECT_MAX_REQUEST_BODY: usize = 10 * 1024 * 1024;
 
 type DirectPeerMap = Arc<Mutex<HashMap<String, Arc<dyn PeerConnection>>>>;
+type DirectPushRegistry = Arc<Mutex<Vec<DirectPushSink>>>;
+
+struct DirectPushSink {
+    id: u64,
+    channel: Arc<dyn DataChannel>,
+    send_lock: Arc<Mutex<()>>,
+}
+
+static DIRECT_PUSH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 type PendingIceMap = Arc<Mutex<HashMap<String, Vec<RTCIceCandidateInit>>>>;
 
 #[derive(Clone)]
@@ -52,6 +62,7 @@ struct DirectPeerHandler {
     peer_id: String,
     socket: Client,
     app: Arc<RwLock<AppState>>,
+    push_registry: DirectPushRegistry,
 }
 
 #[derive(Clone)]
@@ -103,8 +114,9 @@ impl PeerConnectionEventHandler for DirectPeerHandler {
         }
 
         let app = Arc::clone(&self.app);
+        let push_registry = Arc::clone(&self.push_registry);
         tokio::spawn(async move {
-            handle_direct_data_channel(channel, app).await;
+            handle_direct_data_channel(channel, app, push_registry).await;
         });
     }
 }
@@ -154,9 +166,61 @@ async fn send_direct_error(
     let _ = send_direct_frame(channel, send_lock, DIRECT_RES_ERR, id, message.as_bytes()).await;
 }
 
-async fn handle_direct_data_channel(channel: Arc<dyn DataChannel>, app: Arc<RwLock<AppState>>) {
+
+async fn broadcast_direct_event(
+    registry: &DirectPushRegistry,
+    name: &str,
+    payload: serde_json::Value,
+) {
+    let body = match serde_json::to_vec(&serde_json::json!({ "name": name, "payload": payload })) {
+        Ok(bytes) => bytes,
+        Err(_) => return,
+    };
+    let sinks: Vec<(u64, Arc<dyn DataChannel>, Arc<Mutex<()>>)> = {
+        let guard = registry.lock().await;
+        guard.iter().map(|s| (s.id, Arc::clone(&s.channel), Arc::clone(&s.send_lock))).collect()
+    };
+    let mut dead: Vec<u64> = Vec::new();
+    for (id, channel, send_lock) in sinks {
+        if let Err(error) = send_direct_frame(&channel, &send_lock, DIRECT_PUSH, 0, &body).await {
+            debug!("WebRTC push {name} fallo (sink {id}): {error}");
+            dead.push(id);
+        }
+    }
+    if !dead.is_empty() {
+        let mut guard = registry.lock().await;
+        guard.retain(|s| !dead.contains(&s.id));
+    }
+}
+
+async fn handle_direct_data_channel(
+    channel: Arc<dyn DataChannel>,
+    app: Arc<RwLock<AppState>>,
+    registry: DirectPushRegistry,
+) {
     let send_lock = Arc::new(Mutex::new(()));
     let mut requests: HashMap<u32, DirectRequest> = HashMap::new();
+    let sink_id = DIRECT_PUSH_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    {
+        let mut guard = registry.lock().await;
+        guard.push(DirectPushSink {
+            id: sink_id,
+            channel: Arc::clone(&channel),
+            send_lock: Arc::clone(&send_lock),
+        });
+    }
+    {
+        let (logs, status) = {
+            let s = app.read().await;
+            let logs: Vec<_> = s.console_logs.iter().filter(|l| !l.silent).map(log_to_panel).collect();
+            let status = if s.mc_running && s.mc_ready { "online" } else if s.mc_running { "starting" } else { "offline" };
+            (logs, status)
+        };
+        if !logs.is_empty() {
+            broadcast_direct_event(&registry, "log_batch", serde_json::json!(logs)).await;
+        }
+        broadcast_direct_event(&registry, "status", serde_json::json!(status)).await;
+    }
 
     while let Some(event) = channel.poll().await {
         let message = match event {
@@ -265,6 +329,10 @@ async fn handle_direct_data_channel(channel: Arc<dyn DataChannel>, app: Arc<RwLo
         }
     }
     requests.clear();
+    {
+        let mut guard = registry.lock().await;
+        guard.retain(|s| s.id != sink_id);
+    }
 }
 
 async fn process_direct_http_request(
@@ -431,11 +499,7 @@ async fn handle_direct_signal(
 
             close_direct_peer(&peers, &peer_id).await;
 
-            let handler = Arc::new(DirectPeerHandler {
-                peer_id: peer_id.clone(),
-                socket: socket.clone(),
-                app: Arc::clone(&app),
-            });
+            let handler = Arc::new(DirectPeerHandler { peer_id: peer_id.clone(), socket: socket.clone(), app: Arc::clone(&app), push_registry: Arc::clone(&push_registry) });
             let configuration = RTCConfigurationBuilder::default()
                 .with_ice_servers(direct_ice_servers(message.get("iceServers")))
                 .build();
@@ -689,6 +753,7 @@ async fn connect_once(
     });
 
     let direct_peers: DirectPeerMap = Arc::new(Mutex::new(HashMap::new()));
+    let push_registry: DirectPushRegistry = Arc::new(Mutex::new(Vec::new()));
     let pending_ice: PendingIceMap = Arc::new(Mutex::new(HashMap::new()));
 
     let app_on_connect = Arc::clone(&app);
@@ -956,10 +1021,11 @@ async fn connect_once(
                 "event",
                 json!({
                     "name": "log_batch",
-                    "payload": initial_logs,
+                    "payload": initial_logs.clone(),
                 }),
             )
             .await;
+        broadcast_direct_event(&push_registry, "log_batch", json!(initial_logs)).await;
     }
 
     let (mut last_mc_running, mut last_mc_ready) = {
@@ -985,6 +1051,7 @@ async fn connect_once(
                 }),
             )
             .await;
+        broadcast_direct_event(&push_registry, "status", json!(status)).await;
     }
     let mut last_heartbeat = Instant::now();
     let mut last_activity = Instant::now();
@@ -1032,12 +1099,13 @@ async fn connect_once(
                     json!(new_logs)
                 };
                 if let Err(e) = client
-                    .emit("event", json!({ "name": event_name, "payload": payload }))
+                    .emit("event", json!({ "name": event_name, "payload": payload.clone() }))
                     .await
                 {
                     warn!("emit log falló: {e}");
                     break;
                 }
+                broadcast_direct_event(&push_registry, event_name, payload).await;
                 last_activity = Instant::now();
             }
             last_console_seq = console_seq;
@@ -1061,6 +1129,7 @@ async fn connect_once(
                     }),
                 )
                 .await;
+            broadcast_direct_event(&push_registry, "status", json!(status)).await;
             last_mc_running = mc_running;
             last_mc_ready = mc_ready;
             last_activity = Instant::now();
@@ -1086,6 +1155,7 @@ async fn connect_once(
                 .await
             {
                 Ok(_) => {
+                    broadcast_direct_event(&push_registry, "status", json!(status)).await;
                     last_heartbeat = Instant::now();
                     last_activity = Instant::now();
                 }
@@ -1115,7 +1185,7 @@ async fn connect_once(
                     "event",
                     json!({
                         "name": "stats",
-                        "payload": stats,
+                        "payload": stats.clone(),
                     }),
                 )
                 .await
@@ -1123,6 +1193,7 @@ async fn connect_once(
                 warn!("emit stats falló: {e}");
                 break;
             }
+            broadcast_direct_event(&push_registry, "stats", stats).await;
             last_stats = Instant::now();
             last_activity = Instant::now();
         }
