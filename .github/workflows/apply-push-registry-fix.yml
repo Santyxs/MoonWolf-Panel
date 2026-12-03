@@ -1,0 +1,38 @@
+name: Fix push_registry scope
+on:
+  push:
+    paths:
+      - 'patches/cloud-push-fix.b64'
+  workflow_dispatch:
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch
+        run: |
+          python3 << 'PY'
+          import base64, zlib, subprocess, pathlib
+          raw = pathlib.Path('patches/cloud-push-fix.b64').read_text().strip()
+          patch = zlib.decompress(base64.b64decode(raw)).decode()
+          pathlib.Path('/tmp/p.patch').write_text(patch)
+          r = subprocess.run(['patch','-p0','-i','/tmp/p.patch'], capture_output=True, text=True)
+          print(r.stdout, r.stderr)
+          if r.returncode != 0:
+              raise SystemExit('patch failed')
+          text = pathlib.Path('agent/src/cloud.rs').read_text()
+          assert 'push_registry: DirectPushRegistry' in text
+          assert 'handle_direct_signal(app, socket, peers, pending_ice, push_registry, message)' in text
+          print('ok')
+          PY
+      - name: Commit
+        run: |
+          git config user.name "moonwolf-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add agent/src/cloud.rs
+          git commit -m "fix(agent): pass push_registry into handle_direct_signal"
+          git push
+          git rm -f patches/cloud-push-fix.b64 .github/workflows/apply-push-registry-fix.yml || true
+          if ! git diff --cached --quiet; then git commit -m "chore: cleanup push_registry fix patches" && git push; fi
