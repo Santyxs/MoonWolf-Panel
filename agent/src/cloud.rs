@@ -466,6 +466,7 @@ async fn handle_direct_signal(
     socket: Client,
     peers: DirectPeerMap,
     pending_ice: PendingIceMap,
+    push_registry: DirectPushRegistry,
     message: serde_json::Value,
 ) {
     let peer_id = message
@@ -953,13 +954,16 @@ async fn connect_once(
             let app = Arc::clone(&app);
             let peers = Arc::clone(&direct_peers);
             let pending_ice = Arc::clone(&pending_ice);
+            let push_registry = Arc::clone(&push_registry);
             move |payload: Payload, socket: Client| {
                 let app = Arc::clone(&app);
                 let peers = Arc::clone(&peers);
                 let pending_ice = Arc::clone(&pending_ice);
+                let push_registry = Arc::clone(&push_registry);
                 async move {
                     let message = payload_json(&payload);
-                    handle_direct_signal(app, socket, peers, pending_ice, message).await;
+                    handle_direct_signal(app, socket, peers, pending_ice, push_registry, message)
+                        .await;
                 }
                 .boxed()
             }
