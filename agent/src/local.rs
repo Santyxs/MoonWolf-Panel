@@ -1371,27 +1371,22 @@ async fn bulk_action(
     for item in &body.items {
         let result: anyhow::Result<()> = async {
             match body.action.as_str() {
-                "delete" => {
-                    match resolve_existing(&root, &item.path).await {
-                        Ok(None) => {
+                "delete" => match resolve_existing(&root, &item.path).await {
+                    Ok(None) => {}
+                    Ok(Some(full)) => {
+                        if full.is_dir() {
+                            tokio::fs::remove_dir_all(&full).await?;
+                        } else {
+                            tokio::fs::remove_file(&full).await?;
                         }
-                        Ok(Some(full)) => {
-                            if full.is_dir() {
-                                tokio::fs::remove_dir_all(&full).await?;
-                            } else {
-                                tokio::fs::remove_file(&full).await?;
-                            }
-                        }
-                        Err(e) => anyhow::bail!("{e}"),
                     }
-                }
+                    Err(e) => anyhow::bail!("{e}"),
+                },
                 "move" => {
                     let full = resolve_existing(&root, &item.path)
                         .await
                         .map_err(|e| anyhow::anyhow!("{e}"))?
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("No existe '{}' en serverDir", item.path)
-                        })?;
+                        .ok_or_else(|| anyhow::anyhow!("No existe '{}' en serverDir", item.path))?;
 
                     let name = full
                         .file_name()
@@ -1414,9 +1409,7 @@ async fn bulk_action(
                     let full = resolve_existing(&root, &item.path)
                         .await
                         .map_err(|e| anyhow::anyhow!("{e}"))?
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("No existe '{}' en serverDir", item.path)
-                        })?;
+                        .ok_or_else(|| anyhow::anyhow!("No existe '{}' en serverDir", item.path))?;
                     let name = full
                         .file_stem()
                         .map(|n| n.to_string_lossy().to_string())
@@ -5347,7 +5340,9 @@ async fn delete_plugin_file(server_dir: &Path, filename: &str) -> Response {
     }
 
     match tokio::fs::remove_file(&path).await {
-        Ok(()) => json_ok(json!({ "deleted": path.file_name().and_then(|n| n.to_str()).unwrap_or(filename) })),
+        Ok(()) => json_ok(
+            json!({ "deleted": path.file_name().and_then(|n| n.to_str()).unwrap_or(filename) }),
+        ),
         Err(e) => json_fail(&format!(
             "No se pudo eliminar '{}' ({}): {e}",
             path.display(),

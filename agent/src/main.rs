@@ -966,9 +966,7 @@ async fn download_and_stage(
                 file.write_all(&chunk).await?;
                 downloaded += chunk.len() as u64;
                 // Actualizar progreso como máximo ~5 veces/segundo (menos contención del lock).
-                if last_ui.elapsed() >= Duration::from_millis(200)
-                    || downloaded >= total
-                {
+                if last_ui.elapsed() >= Duration::from_millis(200) || downloaded >= total {
                     last_ui = Instant::now();
                     let mut s = app.write().await;
                     s.update_progress = (downloaded as f32 / total as f32).min(1.0);
