@@ -1,0 +1,37 @@
+name: Cargo fmt agent
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/cargo-fmt-agent.yml'
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Format agent sources
+        working-directory: agent
+        run: cargo fmt
+      - name: Commit if needed
+        run: |
+          git config user.name "moonwolf-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add -A agent/src
+          if git diff --cached --quiet; then
+            echo "Already formatted"
+            exit 0
+          fi
+          git commit -m "style(agent): cargo fmt"
+          git push
+          # cleanup this one-shot workflow after success
+          git rm -f .github/workflows/cargo-fmt-agent.yml || true
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: cleanup cargo-fmt workflow"
+            git push
+          fi
