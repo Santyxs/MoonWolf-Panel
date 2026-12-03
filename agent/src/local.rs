@@ -215,7 +215,6 @@ HELPERS GENERALES
 ══════════════════════════════════════════════ */
 
 fn check_auth(headers: &HeaderMap, expected: &str) -> Result<(), StatusCode> {
-    // Nunca aceptar configuración sin token: un local_token vacío dejaría la API abierta.
     if expected.is_empty() {
         return Err(StatusCode::UNAUTHORIZED);
     }
@@ -251,14 +250,10 @@ fn json_fail(msg: &str) -> Response {
 }
 
 fn resolve_safe_sync(root: &Path, rel: &str) -> Result<PathBuf, String> {
-    // El explorador recibe rutas relativas a serverDir, aunque algunas
-    // solicitudes incluyan una barra inicial.
+
     let rel = rel.trim_start_matches(['/', '\\']);
     let relative = Path::new(rel);
 
-    // Rechazar el traversal léxico antes de resolver el sistema de archivos.
-    // También bloquea prefijos de unidad y rutas absolutas que queden después
-    // de normalizar la barra inicial.
     if relative.components().any(|component| {
         matches!(
             component,
@@ -274,9 +269,6 @@ fn resolve_safe_sync(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let joined = canonical_root.join(relative);
     let mut existing = joined.clone();
 
-    // Para permitir crear subdirectorios, subimos hasta el ancestro existente
-    // más cercano. Se canonicaliza antes de aceptar para detectar enlaces
-    // simbólicos que salgan de serverDir, incluso si el destino final no existe.
     loop {
         match existing.canonicalize() {
             Ok(canonical_existing) => {
@@ -290,8 +282,6 @@ fn resolve_safe_sync(root: &Path, rel: &str) -> Result<PathBuf, String> {
                 return Ok(canonical_existing.join(remainder));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                // Un enlace simbólico roto también debe rechazarse: de lo
-                // contrario, al crear el destino podría resolver fuera de root.
                 match std::fs::symlink_metadata(&existing) {
                     Ok(_) => return Err("Ruta no permitida".into()),
                     Err(metadata_error)
@@ -316,8 +306,6 @@ async fn resolve_safe(root: &Path, rel: &str) -> Result<PathBuf, String> {
         .map_err(|e| format!("tarea de ruta falló: {e}"))?
 }
 
-/// Resuelve una ruta existente. Si la capitalización no coincide (Windows),
-/// busca coincidencia case-insensitive en el directorio padre.
 async fn resolve_existing(root: &Path, rel: &str) -> Result<Option<PathBuf>, String> {
     let full = resolve_safe(root, rel).await?;
     if full.exists() {
@@ -403,8 +391,6 @@ async fn download_to(url: &str, dest: &Path) -> Result<(), String> {
         let _ = tokio::fs::create_dir_all(parent).await;
     }
 
-    // Temporal único por operación: dos descargas concurrentes del mismo
-    // destino (p. ej. el mismo plugin) no deben compartir el mismo .part.
     let part = {
         let mut id = [0u8; 8];
         {
@@ -444,16 +430,11 @@ async fn download_to(url: &str, dest: &Path) -> Result<(), String> {
     result
 }
 
-/// Sustituye `dest` por `src` de forma segura en Windows (rename sobre un
-/// fichero existente suele fallar). Si el destino está bloqueado (p. ej. jar
-/// en uso por Minecraft), se propaga el error.
 async fn replace_file(src: &Path, dest: &Path) -> Result<(), String> {
     if src == dest {
         return Ok(());
     }
     if dest.exists() {
-        // Apartar el anterior; si remove falla (archivo en uso), no dejamos
-        // el temporal como destino final a medias.
         let backup = {
             let mut id = [0u8; 4];
             {
@@ -482,10 +463,8 @@ async fn replace_file(src: &Path, dest: &Path) -> Result<(), String> {
         .map_err(|e| format!("rename: {e}"))
 }
 
-/// Tamaño de chunk para descargas en streaming (archivos / backups).
 const FILE_STREAM_CHUNK: usize = 256 * 1024;
 
-/// Stream de bytes desde un fichero abierto, sin cargarlo entero en memoria.
 fn file_byte_stream(
     file: tokio::fs::File,
 ) -> impl futures_util::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send {
@@ -675,7 +654,6 @@ struct PathQuery {
     path: Option<String>,
 }
 
-/// Tamaño máximo para abrir un archivo como texto en el panel (JSON en memoria).
 const MAX_TEXT_EDIT_BYTES: u64 = 5 * 1024 * 1024;
 
 async fn get_file_content(
@@ -709,7 +687,6 @@ async fn get_file_content(
         ));
     }
 
-    // Lectura acotada: no usamos read_to_string sobre ficheros arbitrarios.
     let mut file = match tokio::fs::File::open(&path).await {
         Ok(f) => f,
         Err(_) => return Ok(json_fail("No se puede leer el archivo")),
@@ -844,7 +821,6 @@ async fn delete_files(
         let path = match resolve_existing(&root, &rel).await {
             Ok(Some(p)) => p,
             Ok(None) => {
-                // Idempotente: si ya no está, el borrado ya se cumplió.
                 deleted += 1;
                 continue;
             }
@@ -1397,7 +1373,6 @@ async fn bulk_action(
                 "delete" => {
                     match resolve_existing(&root, &item.path).await {
                         Ok(None) => {
-                            // Idempotente: ya no está en disco.
                         }
                         Ok(Some(full)) => {
                             if full.is_dir() {
@@ -1542,13 +1517,10 @@ fn backup_first_component_excluded(rel: &Path) -> bool {
     }
 }
 
-/// Una sola pasada síncrona: lista de archivos a incluir y tamaño total.
-/// Pensada para ejecutarse dentro de `spawn_blocking`.
 fn collect_backup_files(root: &Path) -> (Vec<(std::path::PathBuf, u64)>, u64) {
     let mut files: Vec<(std::path::PathBuf, u64)> = Vec::new();
     let mut total = 0u64;
     let walker = WalkDir::new(root).into_iter().filter_entry(|entry| {
-        // No descender en carpetas excluidas (backups, libraries, etc.).
         if entry.depth() == 0 {
             return true;
         }
@@ -1670,7 +1642,6 @@ async fn create_backup(
             p.active = true;
             p.phase = "flush".into();
             p.processed_bytes = 0;
-            // total_bytes se fija en la pasada del zip (evita WalkDir doble)
             p.total_bytes = 0;
             p.percent = 0;
             p.started_at = Some(crate::now_ms());
@@ -1719,7 +1690,6 @@ async fn create_backup(
         let progress_ref = Arc::clone(&st.backup_progress);
 
         let create_result = tokio::task::spawn_blocking(move || -> anyhow::Result<u64> {
-            // Una pasada: listar archivos + tamaños; luego zip sin segundo WalkDir ni re-stat.
             let (files, total) = collect_backup_files(&root_clone);
             if let Ok(mut guard) = progress_ref.try_lock() {
                 guard.total_bytes = total;
@@ -1984,7 +1954,6 @@ async fn restore_backup(
         let file = std::fs::File::open(&zip_path_clone)?;
         let mut archive = zip::ZipArchive::new(file)?;
 
-        // 1. Extraer y validar en una carpeta temporal dentro de .moonwolf
         let ts = crate::now_secs();
         let mut rnd_bytes = [0u8; 4];
         rand::rng().fill_bytes(&mut rnd_bytes);
@@ -2033,7 +2002,6 @@ async fn restore_backup(
             anyhow::bail!("Error al extraer y validar copia en staging temporal: {e}");
         }
 
-        // Helper para copiar directorio recursivamente
         fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
             std::fs::create_dir_all(dst)?;
             for entry in std::fs::read_dir(src)? {
@@ -2049,7 +2017,6 @@ async fn restore_backup(
             Ok(())
         }
 
-        // Helper para limpiar servidor. Los errores deben abortar la restauración.
         fn clear_server_files(root: &Path) -> std::io::Result<()> {
             for entry in std::fs::read_dir(root)? {
                 let entry = entry?;
@@ -2067,7 +2034,6 @@ async fn restore_backup(
             Ok(())
         }
 
-        // 2. Crear copia de rollback del servidor actual
         if rollback_dir.exists() {
             let _ = std::fs::remove_dir_all(&rollback_dir);
         }
@@ -2097,7 +2063,6 @@ async fn restore_backup(
             anyhow::bail!("No se pudo crear copia de rollback previa: {e}");
         }
 
-        // 3. Sustituir el servidor aplicando staging
         let replace_result = (|| -> anyhow::Result<()> {
             clear_server_files(&root_clone)?;
 
@@ -2119,8 +2084,6 @@ async fn restore_backup(
         })();
 
         if let Err(e) = replace_result {
-            // Rollback si falla la sustitución. No declarar éxito si tampoco
-            // se consigue recuperar íntegramente el contenido anterior.
             let rollback_result = (|| -> std::io::Result<()> {
                 clear_server_files(&root_clone)?;
                 for entry in std::fs::read_dir(&rollback_dir)? {
@@ -2151,7 +2114,6 @@ async fn restore_backup(
             }
         }
 
-        // Éxito: limpiar staging y rollback
         let _ = std::fs::remove_dir_all(&staging_dir);
         let _ = std::fs::remove_dir_all(&rollback_dir);
         Ok(())
@@ -2216,8 +2178,6 @@ async fn restore_backup(
             Ok(json_fail(&format!("No se pudo restaurar: {e}")))
         }
         Err(e) => {
-            // spawn_blocking falló (JoinError): el servidor pudo haberse parado
-            // antes de la restauración; intentar rearrancar igual que en Ok(Err).
             if was_running {
                 let java_configured = st.app.read().await.config.java_path.clone();
                 let restart = start_server_inner(st.clone(), root.clone(), java_configured).await;
@@ -2363,7 +2323,6 @@ async fn get_startup(
     let props = read_properties(&root.join("server.properties")).await;
     let server_port: Option<u16> = props.get("server-port").and_then(|v| v.parse::<u16>().ok());
 
-    // Si no hay versión guardada, intentar detectar automáticamente.
     let mut version_detection = json!(null);
     if cfg.minecraft_version.trim().is_empty() {
         let jar = if cfg.jar.is_empty() {
@@ -2560,13 +2519,10 @@ async fn detect_version(
     })))
 }
 
-/// Detecta la versión de Minecraft del servidor por varias fuentes.
 async fn detect_minecraft_version(root: &Path, jar_name: &str) -> Option<(String, String)> {
     if let Some(v) = detect_version_from_name(jar_name) {
         return Some((v, "jar-name".into()));
     }
-    // El JAR elegido es la fuente más fiable; los archivos del directorio
-    // pueden pertenecer a una instalación anterior o a otro software.
     if let Some(v) = detect_version_from_jar_manifest(root, jar_name).await {
         return Some((v, "jar-manifest".into()));
     }
@@ -2620,7 +2576,6 @@ fn normalize_mc_version_candidate(part: &str) -> Option<String> {
         && let Ok(major) = first.parse::<u32>()
         && (20..=40).contains(&major)
     {
-        // Avoid pure build numbers like "142" by requiring dotted form already.
         return Some(part.to_string());
     }
     None
@@ -2635,7 +2590,6 @@ async fn detect_version_from_version_history(root: &Path) -> Option<String> {
             if let Some(n) = normalize_mc_version_candidate(s) {
                 return Some(n);
             }
-            // Sometimes value is like "git-Paper-1.21.1-..."
             if let Some(n) = detect_version_from_name(s) {
                 return Some(n);
             }
@@ -2674,9 +2628,6 @@ async fn detect_version_from_version_json(root: &Path) -> Option<String> {
 }
 
 async fn detect_version_from_server_layout(root: &Path) -> Option<String> {
-    // Fabric suele usar fabric-server-launch.jar como lanzador y deja el JAR
-    // real en libraries/net/minecraft/server/<versión>/, por lo que el
-    // lanzador no siempre contiene version.json ni la versión en su nombre.
     for rel in [
         "fabric-server-launcher.properties",
         "fabric-server-launcher.properties.txt",
@@ -2723,9 +2674,6 @@ fn detect_version_from_jar_bytes(data: &[u8]) -> Option<String> {
     let cursor = std::io::Cursor::new(data);
     let mut archive = zip::ZipArchive::new(cursor).ok()?;
 
-    // Los JARs modernos de Mojang suelen ser bundles: el servidor real aparece
-    // como META-INF/versions/<versión>/server-<versión>.jar. Aunque no se
-    // encuentre version.json en la raíz, el nombre de esa entrada ya es fiable.
     for index in 0..archive.len() {
         let Ok(file) = archive.by_index(index) else {
             continue;
@@ -2739,8 +2687,6 @@ fn detect_version_from_jar_bytes(data: &[u8]) -> Option<String> {
         }
     }
 
-    // Leer metadatos aunque estén en una carpeta, con mayúsculas distintas o
-    // bajo un nombre alternativo usado por loaders/mods.
     for index in 0..archive.len() {
         let Ok(mut file) = archive.by_index(index) else {
             continue;
@@ -2803,9 +2749,6 @@ fn detect_version_from_metadata_text(name: &str, text: &str) -> Option<String> {
         }
     }
 
-    // Manifest/properties y los rangos de dependencias de los loaders suelen
-    // contener la versión como parte de una línea, por ejemplo:
-    // Minecraft-Version: 1.21.4 o minecraft = ">=1.20.1".
     for line in text.lines() {
         let line = line.trim();
         for prefix in [
@@ -2878,7 +2821,6 @@ async fn detect_version_from_logs(root: &Path) -> Option<String> {
     for rel in ["logs/latest.log", "logs/latest.log.gz"] {
         let path = root.join(rel);
         let text = if rel.ends_with(".gz") {
-            // skip gzip for simplicity
             continue;
         } else {
             match tokio::fs::read_to_string(&path).await {
@@ -2886,12 +2828,10 @@ async fn detect_version_from_logs(root: &Path) -> Option<String> {
                 Err(_) => continue,
             }
         };
-        // Scan last 200 lines first (more relevant), then full file head
         let lines: Vec<&str> = text.lines().collect();
         let tail = lines.iter().rev().take(250);
         let head = lines.iter().take(80);
         for line in tail.chain(head) {
-            // "Loading Minecraft 1.21.1" / "for Minecraft 26.3"
             if let Some(idx) = line.find("Minecraft ") {
                 let rest = &line[idx + "Minecraft ".len()..];
                 let token = rest
@@ -2904,7 +2844,6 @@ async fn detect_version_from_logs(root: &Path) -> Option<String> {
                     return Some(n);
                 }
             }
-            // "Starting minecraft server version 1.20.4"
             if let Some(idx) = line.to_lowercase().find("server version ") {
                 let rest = &line[idx + "server version ".len()..];
                 let token = rest.split_whitespace().next().unwrap_or("");
@@ -3148,7 +3087,6 @@ async fn server_status(
     };
     {
         let mut s = st.app.write().await;
-        // Conservar mc_running=true en unknown para no tratarlo como apagado.
         s.mc_running = running;
         if !running {
             s.mc_ready = false;
@@ -3221,8 +3159,6 @@ fn find_best_java_runtime() -> Option<(u32, PathBuf)> {
     best
 }
 
-/// Valida una ruta de Java en modo override: debe existir y ser un archivo.
-/// No hace fallback a runtimes gestionados ni al PATH.
 fn resolve_override_java_binary(override_path: &str) -> Result<PathBuf, String> {
     let configured = override_path.trim();
     if configured.is_empty() {
@@ -3232,7 +3168,7 @@ fn resolve_override_java_binary(override_path: &str) -> Result<PathBuf, String> 
     if p.is_file() {
         return Ok(p);
     }
-    // En Windows, permitir indicar la ruta sin la extensión .exe.
+
     #[cfg(windows)]
     {
         if !configured.to_ascii_lowercase().ends_with(".exe") {
@@ -3310,7 +3246,6 @@ where
                     buffer.pop();
                 }
 
-                // Una salida con bytes que no sean UTF-8 no debe detener la lectura.
                 let line = String::from_utf8_lossy(&buffer).into_owned();
                 let became_ready = is_minecraft_ready_line(&line);
                 let mut state = app.write().await;
@@ -3343,7 +3278,6 @@ async fn start_server(
     let java_configured = s.config.java_path.clone();
     drop(s);
 
-    // Cubre preparación + spawn para que stop/restart no interfieran a mitad.
     let _lifecycle = st.lifecycle.lock().await;
     start_server_inner(st.clone(), root, java_configured).await
 }
@@ -3451,8 +3385,6 @@ async fn start_server_inner(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    // Check + spawn + store under the same write lock so two concurrent
-    // /api/start calls cannot both pass the "not running" check and launch Java.
     let (pid, stdout, stderr) = {
         let mut mc = st.mc.write().await;
         if let Some(existing) = mc.as_mut() {
@@ -3463,7 +3395,6 @@ async fn start_server_inner(
                 Ok(None) => {
                     return Ok(json_fail("El servidor ya está en ejecución"));
                 }
-                // Estado desconocido: no descartar el Child (kill_on_drop).
                 Err(_) => {
                     return Ok(json_fail(
                         "El servidor ya está en ejecución (estado desconocido)",
@@ -3598,8 +3529,6 @@ async fn start_server_inner(
                         break;
                     }
                     Ok(None) => drop(lock),
-                    // Error temporal al consultar el estado: conservar el Child.
-                    // Descartarlo con kill_on_drop(true) podría matar Java.
                     Err(error) => {
                         drop(lock);
                         let mut s = watcher_state.app.write().await;
@@ -3618,10 +3547,6 @@ async fn start_server_inner(
     Ok(json_ok(json!({})))
 }
 
-/// Envuelve `start_server_inner` borrando el tipo concreto de su futuro
-/// (`Pin<Box<dyn Future + Send>>`) para romper la dependencia circular de `Send`:
-/// el watcher de procesos arrancado dentro de `start_server_inner` puede volver
-/// a llamarla tras un crash, y `tokio::spawn` exige futuros `Send`.
 fn start_server_restartable(
     st: LocalState,
     root: PathBuf,
@@ -3630,7 +3555,6 @@ fn start_server_restartable(
     Box::pin(start_server_inner(st, root, java_configured))
 }
 
-// Tiempo máximo para que Minecraft guarde el mundo, cierre plugins y termine Java.
 const SERVER_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 const SERVER_SHUTDOWN_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
@@ -3641,8 +3565,6 @@ enum StopOutcome {
     Forced,
 }
 
-/// Solicita un apagado normal y espera a que Java termine.
-/// Solo fuerza la terminación cuando supera el límite de espera.
 async fn stop_server_process(st: &LocalState) -> Result<StopOutcome, String> {
     st.intentional_stop.store(true, Ordering::Release);
     let _lifecycle = st.lifecycle.lock().await;
@@ -3653,15 +3575,11 @@ async fn stop_server_process_inner(st: &LocalState) -> Result<StopOutcome, Strin
     st.intentional_stop.store(true, Ordering::Release);
     let root = st.app.read().await.config.server_dir.clone();
     let stop_cmd = load_startup_config(&root).await.stop_command;
-
-    // Mantener el lock de mc durante el apagado evita que otra solicitud envíe
-    // comandos o intente arrancar otro proceso mientras el anterior sigue vivo.
     let mut mc = st.mc.write().await;
     let Some(child) = mc.as_mut() else {
         return Ok(StopOutcome::NotRunning);
     };
 
-    // El timeout total incluye el envío del comando stop (write + flush).
     let deadline = tokio::time::Instant::now() + SERVER_SHUTDOWN_TIMEOUT;
     const STOP_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -3717,7 +3635,6 @@ async fn stop_server_process_inner(st: &LocalState) -> Result<StopOutcome, Strin
     if !exited {
         match child.kill().await {
             Ok(()) => {
-                // tokio::process::Child::kill espera a que el proceso haya terminado.
                 exited = true;
                 forced = true;
             }
@@ -3744,8 +3661,6 @@ async fn stop_server_process_inner(st: &LocalState) -> Result<StopOutcome, Strin
         return Err("No se pudo confirmar que el proceso Java haya terminado.".to_owned());
     }
 
-    // Solo se elimina el handle cuando Java ya terminó. Soltamos el lock antes
-    // de tocar el estado general para no bloquear las consultas de estado.
     *mc = None;
     drop(mc);
 
@@ -3868,7 +3783,6 @@ async fn send_command(
         ));
     };
 
-    // En Windows muchos procesos Java esperan CRLF.
     let line = format!("{cmd}\r\n");
     if let Err(error) = stdin.write_all(line.as_bytes()).await {
         return Ok(json_fail(&format!(
@@ -3881,12 +3795,9 @@ async fn send_command(
         )));
     }
 
-    // Los comandos internos de métricas no deben ensuciar la consola visible.
-    // Sus respuestas siguen entrando en el búfer (silent) para el recolector.
     {
         let mut s = st.app.write().await;
         if body.silent && is_metric_probe_command(cmd) {
-            // Ventana corta: list/tps pueden devolver varias líneas.
             s.metric_probe_until_ms = crate::now_ms() + 2_500;
         }
         if !body.silent {
@@ -4185,7 +4096,6 @@ async fn list_mcjars_versions(project: &str) -> Result<Vec<String>, String> {
 }
 
 async fn list_bungeecord_versions() -> Result<Vec<String>, String> {
-    // BungeeCord se versiona por build de Jenkins, no por MC.
     Ok(vec!["latest".to_string()])
 }
 
@@ -4627,7 +4537,6 @@ async fn builds_mcjars(project: &str, version: &str) -> Result<Vec<serde_json::V
 }
 
 async fn builds_bungeecord(_version: &str) -> Result<Vec<serde_json::Value>, String> {
-    // Último build estable + artefacto directo del CI de md_5.
     let mut out = Vec::new();
     out.push(json!({
         "build": "lastSuccessful",
@@ -4637,7 +4546,6 @@ async fn builds_bungeecord(_version: &str) -> Result<Vec<serde_json::Value>, Str
         "sha256": null,
         "changes": "Último build exitoso de BungeeCord (CI md_5).",
     }));
-    // Builds recientes por número (aproximación: leer lastSuccessful buildNumber si es posible)
     if let Ok(text) =
         fetch_text("https://ci.md-5.net/job/BungeeCord/lastSuccessfulBuild/buildNumber").await
         && let Ok(n) = text.trim().parse::<i64>()
@@ -4704,7 +4612,6 @@ async fn builds_neoforge(version: &str) -> Result<Vec<serde_json::Value>, String
     })])
 }
 
-/// Comprueba que el jar del instalador existe, tiene tamaño razonable y es un ZIP válido.
 async fn installer_jar_ready(path: &Path) -> bool {
     let path = path.to_path_buf();
     tokio::task::spawn_blocking(move || {
@@ -4716,7 +4623,6 @@ async fn installer_jar_ready(path: &Path) -> bool {
             Ok(m) => m,
             Err(_) => return false,
         };
-        // Instaladores reales (Fabric/Quilt/Forge/NeoForge) pesan mucho más.
         if meta.len() < 32_768 {
             return false;
         }
@@ -5628,7 +5534,6 @@ async fn db_create(Json(body): Json<DbCreateBody>) -> Response {
         let username = mysql_username_for_db(&name);
         let password = gen_db_password();
 
-        // Si no podemos consultar mysql.user, no asumir que el usuario no existe.
         let user_existed = match sqlx::query_scalar::<_, String>(
             "SELECT user FROM mysql.user WHERE user = ? LIMIT 1",
         )
@@ -5665,7 +5570,6 @@ async fn db_create(Json(body): Json<DbCreateBody>) -> Response {
             return json_fail(&format!("No se pudo crear el usuario MySQL: {e}"));
         }
 
-        // Verificar que la cuenta existe de verdad antes de devolver credenciales.
         let created_ok = match sqlx::query_scalar::<_, String>(
             "SELECT user FROM mysql.user WHERE user = ? LIMIT 1",
         )
