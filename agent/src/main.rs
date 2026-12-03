@@ -601,9 +601,11 @@ pub async fn check_update_once(app: Arc<RwLock<AppState>>) -> anyhow::Result<()>
         );
     };
     let tag = tag.to_owned();
-    if tag.split('.').count() != 3
-        || tag
-            .split('.')
+    // Acepta agent-vX.Y y agent-vX.Y.Z (los releases públicos usan a menudo X.Y).
+    let parts: Vec<&str> = tag.split('.').collect();
+    if !(2..=3).contains(&parts.len())
+        || parts
+            .iter()
             .any(|part| part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()))
     {
         anyhow::bail!("Release ignorado: versión de Agent no válida: {tag}");
