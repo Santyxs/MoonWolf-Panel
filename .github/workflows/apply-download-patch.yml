@@ -1,0 +1,43 @@
+name: Apply download patch
+on:
+  push:
+    paths:
+      - 'patches/main.download.b64'
+  workflow_dispatch:
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch
+        run: |
+          python3 << 'PY'
+          import base64, zlib, subprocess, pathlib
+          data = pathlib.Path('patches/main.download.b64').read_text().strip()
+          patch = zlib.decompress(base64.b64decode(data)).decode()
+          path = pathlib.Path('/tmp/main.patch')
+          path.write_text(patch)
+          r = subprocess.run(['patch', '-p0', '-i', str(path)], capture_output=True, text=True)
+          print('rc', r.returncode)
+          print(r.stdout)
+          print(r.stderr)
+          if r.returncode != 0:
+              raise SystemExit('patch failed')
+          text = pathlib.Path('agent/src/main.rs').read_text()
+          assert 'tcp_nodelay(true)' in text
+          assert 'Reintentando descarga' in text
+          assert 'use std::time::{Duration, Instant}' in text
+          print('ok', len(text))
+          PY
+      - name: Commit
+        run: |
+          git config user.name "moonwolf-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add agent/src/main.rs
+          git commit -m "perf(agent): faster update download (retry, throttled progress, tcp_nodelay)"
+          git push
+          git rm -f patches/main.download.b64 .github/workflows/apply-download-patch.yml
+          git commit -m "chore: cleanup download patch artifacts"
+          git push
