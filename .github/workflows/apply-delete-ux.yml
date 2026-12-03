@@ -1,0 +1,39 @@
+name: Apply delete UX patch
+on:
+  push:
+    paths:
+      - 'patches/dash.delete-ux.b64'
+  workflow_dispatch:
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch
+        run: |
+          python3 << 'PY'
+          import base64, zlib, subprocess, pathlib
+          data = pathlib.Path('patches/dash.delete-ux.b64').read_text().strip()
+          patch = zlib.decompress(base64.b64decode(data)).decode()
+          pathlib.Path('/tmp/dash.patch').write_text(patch)
+          r = subprocess.run(['patch', '-p0', '-i', '/tmp/dash.patch'], capture_output=True, text=True)
+          print(r.stdout, r.stderr)
+          if r.returncode != 0:
+              raise SystemExit('patch failed')
+          text = pathlib.Path('dashboard.ts').read_text()
+          assert 'firstError' in text
+          assert 'populateFiles(currentDir, { force: true })' in text
+          print('ok', len(text))
+          PY
+      - name: Commit
+        run: |
+          git config user.name "moonwolf-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add dashboard.ts
+          git commit -m "fix(files): show real delete errors and force-refresh file list"
+          git push
+          git rm -f patches/dash.delete-ux.b64 .github/workflows/apply-delete-ux.yml
+          git commit -m "chore: cleanup delete-ux patch files"
+          git push
