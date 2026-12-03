@@ -571,7 +571,8 @@ pub async fn run_periodic_update(app: Arc<RwLock<AppState>>) {
 
 pub async fn check_update_once(app: Arc<RwLock<AppState>>) -> anyhow::Result<()> {
     let current = {
-        let s = app.read().await;
+        let mut s = app.write().await;
+        s.add_log("info", "Buscando actualizaciones…");
         s.version.clone()
     };
 
@@ -609,6 +610,15 @@ pub async fn check_update_once(app: Arc<RwLock<AppState>>) -> anyhow::Result<()>
     }
     if compare_versions(&tag, &current) != Ordering::Greater {
         info!("Sin actualizaciones (actual v{current}, latest v{tag})");
+        let mut s = app.write().await;
+        s.add_log(
+            "info",
+            format!("Ya estás en la última versión (v{current})."),
+        );
+        if s.update_status == "error" && s.update_available.is_none() {
+            s.update_status = String::new();
+            s.update_error = None;
+        }
         return Ok(());
     }
 

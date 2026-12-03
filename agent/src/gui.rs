@@ -4,7 +4,7 @@ use std::{path::PathBuf, process::Command, sync::Arc};
 
 use slint::ComponentHandle;
 use tokio::sync::RwLock;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::{AgentConfig, AppState};
 
@@ -174,7 +174,13 @@ pub async fn run(app: Arc<RwLock<AppState>>) -> anyhow::Result<()> {
     let app_for_update = Arc::clone(&app);
     ui.on_check_update(move || {
         spawn_async(Arc::clone(&app_for_update), |app| async move {
-            let _ = crate::check_update_once(app).await;
+            if let Err(e) = crate::check_update_once(Arc::clone(&app)).await {
+                warn!("Update check manual: {e:#}");
+                let mut state = app.write().await;
+                state.update_status = "error".into();
+                state.update_error = Some(e.to_string());
+                state.add_log("error", format!("No se pudo buscar actualizaciones: {e:#}"));
+            }
         })
     });
 
