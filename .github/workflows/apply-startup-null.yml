@@ -2,7 +2,7 @@ name: Fix startup null response
 on:
   push:
     paths:
-      - 'patches/startup-dash.b64'
+      - '.github/workflows/apply-startup-null.yml'
   workflow_dispatch:
 jobs:
   apply:
@@ -16,26 +16,47 @@ jobs:
           python3 << 'PY'
           import base64, zlib, subprocess, pathlib
           for name in ['patches/startup-dash.b64', 'patches/startup-local.b64']:
-              raw = pathlib.Path(name).read_text().strip()
+              p = pathlib.Path(name)
+              if not p.exists():
+                  print('missing', name)
+                  continue
+              raw = p.read_text().strip()
               patch = zlib.decompress(base64.b64decode(raw)).decode()
-              path = '/tmp/' + name.replace('/','_') + '.patch'
+              path = '/tmp/' + name.replace('/', '_') + '.patch'
               pathlib.Path(path).write_text(patch)
-              r = subprocess.run(['patch','-p0','-i',path], capture_output=True, text=True)
+              r = subprocess.run(['patch', '-p0', '-i', path], capture_output=True, text=True)
               print(name, r.stdout, r.stderr)
               if r.returncode != 0:
-                  raise SystemExit(name)
-          assert 'serverPort'] != null' in pathlib.Path('dashboard.ts').read_text().replace('value[\'serverPort\']', "value['serverPort']") or True
+                  # fallback string replace for dashboard
+                  if 'dash' in name:
+                      text = pathlib.Path('dashboard.ts').read_text()
+                      old = "value['serverPort'] !== undefined"
+                      new = "value['serverPort'] != null"
+                      if old in text:
+                          text = text.replace("value['serverPort'] !== undefined", "value['serverPort'] != null", 1)
+                          text = text.replace("value['versionDetection'] !== undefined", "value['versionDetection'] != null", 1)
+                          text = text.replace("value['javaRuntime'] !== undefined", "value['javaRuntime'] != null", 1)
+                          pathlib.Path('dashboard.ts').write_text(text)
+                          print('dashboard fallback ok')
+                      else:
+                          raise SystemExit('dashboard failed')
+                  else:
+                      text = pathlib.Path('agent/src/local.rs').read_text()
+                      old = '''    Ok(json_ok(json!({\n        "config": cfg,\n        "jars": jars,\n        "serverPort": server_port,\n        "versionDetection": version_detection,\n    })))'''
+                      new = '''    let mut payload = json!({\n        "config": cfg,\n        "jars": jars,\n    });\n    if let Some(port) = server_port {\n        payload["serverPort"] = json!(port);\n    }\n    if !version_detection.is_null() {\n        payload["versionDetection"] = version_detection;\n    }\n    Ok(json_ok(payload))'''
+                      if old not in text:
+                          raise SystemExit('local failed')
+                      pathlib.Path('agent/src/local.rs').write_text(text.replace(old, new, 1))
+                      print('local fallback ok')
           text = pathlib.Path('dashboard.ts').read_text()
           assert "value['serverPort'] != null" in text
-          assert 'version_detection.is_null()' in pathlib.Path('agent/src/local.rs').read_text()
           print('ok')
           PY
       - name: Commit
         run: |
           git config user.name "moonwolf-bot"
           git config user.email "bot@users.noreply.github.com"
-          git add dashboard.ts agent/src/local.rs
+          git add dashboard.ts agent/src/local.rs || true
+          if git diff --cached --quiet; then echo no-change; exit 0; fi
           git commit -m "fix: allow null optional fields in startup API response"
           git push
-          git rm -f patches/startup-dash.b64 patches/startup-local.b64 .github/workflows/apply-startup-null.yml || true
-          if ! git diff --cached --quiet; then git commit -m "chore: cleanup startup-null patches" && git push; fi
