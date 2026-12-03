@@ -2335,12 +2335,17 @@ async fn get_startup(
         }
     }
 
-    Ok(json_ok(json!({
+    let mut payload = json!({
         "config": cfg,
         "jars": jars,
-        "serverPort": server_port,
-        "versionDetection": version_detection,
-    })))
+    });
+    if let Some(port) = server_port {
+        payload["serverPort"] = json!(port);
+    }
+    if !version_detection.is_null() {
+        payload["versionDetection"] = version_detection;
+    }
+    Ok(json_ok(payload))
 }
 
 #[derive(Deserialize)]

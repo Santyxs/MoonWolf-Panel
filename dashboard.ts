@@ -446,14 +446,14 @@ function isStartupResponse(value: unknown): value is StartupResponse {
   if (!isApiResult(value)) return false;
   if (value['config'] !== undefined && !isStartupConfig(value['config'])) return false;
   if (value['jars'] !== undefined && !isArrayOf(value['jars'], isString)) return false;
-  if (value['serverPort'] !== undefined && !isNumber(value['serverPort'])) return false;
-  if (value['versionDetection'] !== undefined) {
+  if (value['serverPort'] != null && !isNumber(value['serverPort'])) return false;
+  if (value['versionDetection'] != null) {
     const detection = value['versionDetection'];
     if (!isRecord(detection) ||
         !optionalField(detection, 'autoDetected', (item): item is boolean => typeof item === 'boolean') ||
         !optionalField(detection, 'source', isString)) return false;
   }
-  if (value['javaRuntime'] !== undefined) {
+  if (value['javaRuntime'] != null) {
     const runtime = value['javaRuntime'];
     if (!isRecord(runtime) ||
         !optionalField(runtime, 'javaMajor', (item): item is string | number => isString(item) || isNumber(item)) ||
