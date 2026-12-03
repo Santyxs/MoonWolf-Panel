@@ -4827,15 +4827,13 @@ async function loadInstalledPlugins(options: SoftLoadOptions = {}): Promise<void
         return;
       }
 
-      const rawDel = await api(
-        `/api/plugins/installed/${encodeURIComponent(filename)}`,
-        { method: 'DELETE' }
-      );
+      const rawDel = await postJSON('/api/plugins/delete', { filename });
       const delData = isRecord(rawDel) ? rawDel : {};
 
       if (!delData['ok']) {
-        toast(`❌ ${delData['error']}`, 'err');
+        toast(`❌ ${String(delData['error'] || 'No se pudo eliminar el plugin')}`, 'err');
       } else {
+        toast('✅ Plugin eliminado', 'ok');
         loadInstalledPlugins({ force: true });
       }
     });

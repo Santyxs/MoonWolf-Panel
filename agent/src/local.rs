@@ -144,6 +144,7 @@ pub async fn serve(app: Arc<RwLock<AppState>>, port: u16) -> anyhow::Result<()> 
         .route("/api/plugins/install", post(plugins_install))
         .route("/api/plugins/installed", get(plugins_installed))
         .route("/api/plugins/installed/{file}", delete(plugins_delete))
+        .route("/api/plugins/delete", post(plugins_delete_post))
         // Databases
         .route("/api/databases/status", get(db_status))
         .route("/api/databases", get(db_list).post(db_create))
@@ -5295,39 +5296,135 @@ async fn plugins_installed(
     Ok(json_ok(json!({ "plugins": plugins })))
 }
 
-async fn plugins_delete(
-    State(st): State<LocalState>,
-    headers: HeaderMap,
-    AxumPath(filename): AxumPath<String>,
-) -> Response {
+async fn delete_plugin_file(server_dir: &Path, filename: &str) -> Response {
+    let filename = filename.trim();
+    if filename.is_empty()
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains("..")
     {
-        let s = st.app.read().await;
-        if check_auth(&headers, &s.config.local_token).is_err() {
-            return StatusCode::UNAUTHORIZED.into_response();
-        }
-    }
-
-    if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
         return json_fail("Nombre no válido");
     }
     if !filename.to_lowercase().ends_with(".jar") {
         return json_fail("Solo se pueden borrar archivos .jar");
     }
 
-    let server_dir = {
-        let s = st.app.read().await;
-        s.config.server_dir.clone()
-    };
-    let path = plugins_dir(&server_dir).join(&filename);
+    let dir = plugins_dir(server_dir);
+    if !dir.is_dir() {
+        return json_fail(&format!(
+            "No existe la carpeta plugins en {}",
+            server_dir.display()
+        ));
+    }
+
+    // Coincidencia exacta, luego case-insensitive.
+    let mut path = dir.join(filename);
     if !path.is_file() {
-        return json_fail("El plugin no existe");
+        let want = filename.to_lowercase();
+        let mut matched = None;
+        if let Ok(mut rd) = tokio::fs::read_dir(&dir).await {
+            while let Ok(Some(ent)) = rd.next_entry().await {
+                let name = ent.file_name().to_string_lossy().to_string();
+                if name.to_lowercase() == want {
+                    let candidate = ent.path();
+                    if candidate.is_file() {
+                        matched = Some(candidate);
+                        break;
+                    }
+                }
+            }
+        }
+        match matched {
+            Some(p) => path = p,
+            None => {
+                return json_fail(&format!(
+                    "El plugin '{}' no existe en {}",
+                    filename,
+                    dir.display()
+                ));
+            }
+        }
     }
 
     match tokio::fs::remove_file(&path).await {
-        Ok(()) => json_ok(json!({})),
-        Err(e) => json_fail(&format!("No se pudo eliminar: {e}")),
+        Ok(()) => json_ok(json!({ "deleted": path.file_name().and_then(|n| n.to_str()).unwrap_or(filename) })),
+        Err(e) => json_fail(&format!(
+            "No se pudo eliminar '{}' ({}): {e}",
+            path.display(),
+            path.exists()
+        )),
     }
 }
+
+async fn plugins_delete(
+    State(st): State<LocalState>,
+    headers: HeaderMap,
+    AxumPath(filename): AxumPath<String>,
+) -> Response {
+    let server_dir = {
+        let s = st.app.read().await;
+        if check_auth(&headers, &s.config.local_token).is_err() {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        s.config.server_dir.clone()
+    };
+    // Axum decodifica %XX; por si llega doble-codificado, intentamos decodificar una vez más.
+    let decoded = urlencoding_decode(&filename);
+    delete_plugin_file(&server_dir, &decoded).await
+}
+
+#[derive(Deserialize)]
+struct PluginDeleteBody {
+    filename: String,
+}
+
+async fn plugins_delete_post(
+    State(st): State<LocalState>,
+    headers: HeaderMap,
+    Json(body): Json<PluginDeleteBody>,
+) -> Response {
+    let server_dir = {
+        let s = st.app.read().await;
+        if check_auth(&headers, &s.config.local_token).is_err() {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        s.config.server_dir.clone()
+    };
+    delete_plugin_file(&server_dir, &body.filename).await
+}
+
+fn urlencoding_decode(input: &str) -> String {
+    // Decodificación percent-encoding mínima (suficiente para nombres de plugin).
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let h = |c: u8| -> Option<u8> {
+                match c {
+                    b'0'..=b'9' => Some(c - b'0'),
+                    b'a'..=b'f' => Some(c - b'a' + 10),
+                    b'A'..=b'F' => Some(c - b'A' + 10),
+                    _ => None,
+                }
+            };
+            if let (Some(a), Some(b)) = (h(bytes[i + 1]), h(bytes[i + 2])) {
+                out.push((a << 4) | b);
+                i += 3;
+                continue;
+            }
+        }
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 
 /* ══════════════════════════════════════════════
 DATABASES
