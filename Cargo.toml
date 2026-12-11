@@ -13,17 +13,17 @@ name = "moonwolf-panel"
 path = "server.rs"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 axum = { version = "0.8.9", default-features = false, features = ["tokio", "http1", "json", "query", "form", "matched-path", "tracing"] }
-bytes = { version = "1", features = ["serde"] }
+bytes = { version = "1.12.2", features = ["serde"] }
 hmac = "0.13.0"
-rand = "0.10.4"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+rand = "0.10.5"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 sha1 = "0.11.0"
-sha2 = "0.11.1"
-socketioxide = "0.18.9"
-sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres"] }
+sha2 = "0.11.3"
+socketioxide = "0.19.1"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres"] }
 subtle = "2.6.1"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "fs", "time", "sync", "signal", "process"] }
 tower-http = { version = "0.7.1", features = ["cors", "compression-gzip"] }
