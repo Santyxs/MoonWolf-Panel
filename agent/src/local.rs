@@ -1542,7 +1542,8 @@ fn collect_backup_files(root: &Path) -> (Vec<(std::path::PathBuf, u64)>, u64) {
     });
     for entry in walker.filter_map(|e| e.ok()) {
         let path = entry.path();
-        if path == root || !entry.file_type().is_file() {
+        // Minecraft bloquea session.lock en Windows mientras está encendido.
+        if path == root || !entry.file_type().is_file() || entry.file_name() == "session.lock" {
             continue;
         }
         let Ok(meta) = entry.metadata() else {
@@ -1736,7 +1737,7 @@ async fn create_backup(
                     continue;
                 };
                 let rel_str = rel.to_string_lossy().replace('\\', "/");
-                zip.start_file(&rel_str, options)?;
+                zip.start_file(&rel_str, options.large_file(*size >= u32::MAX.into()))?;
                 let f = std::fs::File::open(path)?;
                 let mut reader = std::io::BufReader::with_capacity(256 * 1024, f);
                 std::io::copy(&mut reader, &mut zip)?;
@@ -1766,6 +1767,10 @@ async fn create_backup(
                 use tokio::io::AsyncWriteExt;
                 let _ = stdin.write_all(b"save-on\r\n").await;
             }
+        }
+
+        if !matches!(create_result, Ok(Ok(_))) {
+            let _ = tokio::fs::remove_file(&zip_path).await;
         }
 
         create_result
@@ -1911,6 +1916,32 @@ async fn delete_backup(
     }
 }
 
+/// Sustituye los archivos del servidor moviéndolos (mismo disco). Si algo falla,
+/// deshace los movimientos ya hechos.
+fn swap_server_files(root: &Path, staging: &Path, rollback: &Path) -> std::io::Result<()> {
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let result = (|| -> std::io::Result<()> {
+        for (from_dir, to_dir) in [(root, rollback), (staging, root)] {
+            let entries = std::fs::read_dir(from_dir)?.collect::<std::io::Result<Vec<_>>>()?;
+            for entry in entries {
+                if backup_excluded(&entry.file_name().to_string_lossy()) {
+                    continue;
+                }
+                let (from, to) = (entry.path(), to_dir.join(entry.file_name()));
+                std::fs::rename(&from, &to)?;
+                moved.push((from, to));
+            }
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        for (from, to) in moved.iter().rev() {
+            let _ = std::fs::rename(to, from);
+        }
+    }
+    result
+}
+
 async fn restore_backup(
     State(st): State<LocalState>,
     headers: HeaderMap,
@@ -1969,8 +2000,12 @@ async fn restore_backup(
         let mut rnd_bytes = [0u8; 4];
         rand::rng().fill_bytes(&mut rnd_bytes);
         let rnd = u32::from_be_bytes(rnd_bytes);
-        let staging_dir = backups_dir(&root_clone).join(format!(".restore-stage-{ts}-{rnd}"));
-        let rollback_dir = backups_dir(&root_clone).join(format!(".restore-rollback-{ts}-{rnd}"));
+        let staging_dir = root_clone
+            .join(UPLOAD_DIR_NAME)
+            .join(format!(".restore-stage-{ts}-{rnd}"));
+        let rollback_dir = root_clone
+            .join(UPLOAD_DIR_NAME)
+            .join(format!(".restore-rollback-{ts}-{rnd}"));
 
         if staging_dir.exists() {
             let _ = std::fs::remove_dir_all(&staging_dir);
@@ -2013,116 +2048,19 @@ async fn restore_backup(
             anyhow::bail!("Error al extraer y validar copia en staging temporal: {e}");
         }
 
-        fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
-            std::fs::create_dir_all(dst)?;
-            for entry in std::fs::read_dir(src)? {
-                let entry = entry?;
-                let file_type = entry.file_type()?;
-                let dest_path = dst.join(entry.file_name());
-                if file_type.is_dir() {
-                    copy_dir_all(&entry.path(), &dest_path)?;
-                } else {
-                    std::fs::copy(entry.path(), &dest_path)?;
-                }
-            }
-            Ok(())
-        }
-
-        fn clear_server_files(root: &Path) -> std::io::Result<()> {
-            for entry in std::fs::read_dir(root)? {
-                let entry = entry?;
-                let name = entry.file_name().to_string_lossy().to_string();
-                if backup_excluded(&name) {
-                    continue;
-                }
-                let p = entry.path();
-                if entry.file_type()?.is_dir() {
-                    std::fs::remove_dir_all(&p)?;
-                } else {
-                    std::fs::remove_file(&p)?;
-                }
-            }
-            Ok(())
-        }
-
-        if rollback_dir.exists() {
-            let _ = std::fs::remove_dir_all(&rollback_dir);
-        }
         std::fs::create_dir_all(&rollback_dir)?;
-
-        let backup_created = (|| -> std::io::Result<()> {
-            for entry in std::fs::read_dir(&root_clone)? {
-                let entry = entry?;
-                let name = entry.file_name().to_string_lossy().to_string();
-                if backup_excluded(&name) {
-                    continue;
-                }
-                let src_p = entry.path();
-                let dst_p = rollback_dir.join(&name);
-                if entry.file_type()?.is_dir() {
-                    copy_dir_all(&src_p, &dst_p)?;
-                } else {
-                    std::fs::copy(&src_p, &dst_p)?;
-                }
-            }
-            Ok(())
-        })();
-
-        if let Err(e) = backup_created {
+        if let Err(e) = swap_server_files(&root_clone, &staging_dir, &rollback_dir) {
             let _ = std::fs::remove_dir_all(&staging_dir);
-            let _ = std::fs::remove_dir_all(&rollback_dir);
-            anyhow::bail!("No se pudo crear copia de rollback previa: {e}");
-        }
-
-        let replace_result = (|| -> anyhow::Result<()> {
-            clear_server_files(&root_clone)?;
-
-            for entry in std::fs::read_dir(&staging_dir)? {
-                let entry = entry?;
-                let name = entry.file_name().to_string_lossy().to_string();
-                if backup_excluded(&name) {
-                    continue;
-                }
-                let src_p = entry.path();
-                let dst_p = root_clone.join(&name);
-                if entry.file_type()?.is_dir() {
-                    copy_dir_all(&src_p, &dst_p)?;
-                } else {
-                    std::fs::copy(&src_p, &dst_p)?;
-                }
+            // Solo borra carpetas vacías: si algo no pudo volver, se conserva.
+            if std::fs::remove_dir(&rollback_dir).is_ok() {
+                anyhow::bail!(
+                    "Sustitución fallida; se recuperó el contenido anterior mediante rollback ({e})"
+                );
             }
-            Ok(())
-        })();
-
-        if let Err(e) = replace_result {
-            let rollback_result = (|| -> std::io::Result<()> {
-                clear_server_files(&root_clone)?;
-                for entry in std::fs::read_dir(&rollback_dir)? {
-                    let entry = entry?;
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    let src_p = entry.path();
-                    let dst_p = root_clone.join(&name);
-                    if entry.file_type()?.is_dir() {
-                        copy_dir_all(&src_p, &dst_p)?;
-                    } else {
-                        std::fs::copy(&src_p, &dst_p)?;
-                    }
-                }
-                Ok(())
-            })();
-            let _ = std::fs::remove_dir_all(&staging_dir);
-            match rollback_result {
-                Ok(()) => {
-                    let _ = std::fs::remove_dir_all(&rollback_dir);
-                    anyhow::bail!(
-                        "Sustitución fallida; se recuperó el contenido anterior mediante rollback ({e})"
-                    )
-                },
-                Err(rollback_error) => anyhow::bail!(
-                    "Sustitución fallida ({e}) y el rollback también falló ({rollback_error}). La copia de rescate se conserva en {}",
-                    rollback_dir.display()
-                ),
-            }
+            anyhow::bail!(
+                "Sustitución fallida ({e}) y el rollback también falló. La copia de rescate se conserva en {}",
+                rollback_dir.display()
+            );
         }
 
         let _ = std::fs::remove_dir_all(&staging_dir);
