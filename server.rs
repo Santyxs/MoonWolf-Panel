@@ -43,6 +43,8 @@ const SESSION_TTL_MS: i64 = 12 * 60 * 60 * 1000;
 const PAIRING_TTL_MS: i64 = 5 * 60 * 1000;
 const MAX_SOCKET_PAYLOAD: u64 = 20 * 1024 * 1024;
 const MAX_CACHED_LOGS: usize = 300;
+// Debe superar el límite de subida por panel (2000 chunks/min) con varios paneles a la vez.
+const RPC_RESULT_LIMIT: u32 = 10_000;
 const ICE_SERVERS: [&str; 2] = [
     "stun:stun.l.google.com:19302",
     "stun:stun.cloudflare.com:3478",
@@ -818,6 +820,7 @@ async fn register_socket_handlers(
                 && previous.id.to_string() != socket.id.to_string()
             {
                 let _ = previous.disconnect();
+                fail_pending_rpc(&state, &agent_id).await;
             }
             socket.join(format!("agent:{agent_id}"));
             state
@@ -1005,7 +1008,11 @@ async fn register_socket_handlers(
                     let agent_id = agent_id_rpc_result.clone();
                     async move {
                         if state
-                            .rate_limited(format!("agent-rpc-result:{agent_id}"), 240, 60_000)
+                            .rate_limited(
+                                format!("agent-rpc-result:{agent_id}"),
+                                RPC_RESULT_LIMIT,
+                                60_000,
+                            )
                             .await
                         {
                             return;
@@ -1044,7 +1051,11 @@ async fn register_socket_handlers(
                     let agent_id = agent_id_rpc_binary_result.clone();
                     async move {
                         if state
-                            .rate_limited(format!("agent-rpc-result:{agent_id}"), 240, 60_000)
+                            .rate_limited(
+                                format!("agent-rpc-result:{agent_id}"),
+                                RPC_RESULT_LIMIT,
+                                60_000,
+                            )
                             .await
                         {
                             return;
@@ -1146,6 +1157,7 @@ async fn register_socket_handlers(
                     {
                         agents.remove(&agent_id);
                         drop(agents);
+                        fail_pending_rpc(&state, &agent_id).await;
                         if let Some(cache) = state.cache.lock().await.get_mut(&agent_id) {
                             cache.rpc_binary = false;
                         }
@@ -1217,10 +1229,11 @@ async fn register_socket_handlers(
 
             let exp_socket = socket.clone();
             let exp_delay = session.exp.saturating_sub(now_ms()).max(0) as u64;
-            tokio::spawn(async move {
+            let expiry = tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(exp_delay)).await;
                 let _ = exp_socket.disconnect();
-            });
+            })
+            .abort_handle();
 
             let state_rpc = state.clone();
             let rpc_panel_id = panel_id.clone();
@@ -1293,6 +1306,7 @@ async fn register_socket_handlers(
                 let state = state_disconnect.clone();
                 let panel_id = panel_id.clone();
                 let agent_id = agent_id.clone();
+                let expiry = expiry.clone();
                 async move {
                     let panel = state.panels.lock().await.remove(&panel_id);
                     if panel.is_some()
@@ -1301,6 +1315,7 @@ async fn register_socket_handlers(
                         let _ =
                             agent.emit("direct_close", &json!({"peerId":socket.id.to_string()}));
                     }
+                    expiry.abort();
                 }
             });
         }
@@ -1318,6 +1333,21 @@ async fn notify_agent_state(io: &SocketIo, agent_id: &str, online: bool) {
         .await;
 }
 
+/// Responde con error a las solicitudes que el Agent ya no va a contestar.
+async fn fail_pending_rpc(state: &AppState, agent_id: &str) {
+    let mut panels = state.panels.lock().await;
+    for panel in panels.values_mut().filter(|p| p.agent_id == agent_id) {
+        for id_key in panel.pending_rpc.drain() {
+            emit_rpc_error(
+                &panel.socket,
+                serde_json::from_str(&id_key).ok(),
+                503,
+                "MoonWolf Agent se desconectó antes de responder.",
+            );
+        }
+    }
+}
+
 async fn handle_panel_rpc(
     state: Arc<AppState>,
     socket: SocketRef,
@@ -1331,7 +1361,7 @@ async fn handle_panel_rpc(
     let upload = path_raw.starts_with("/api/files/upload-chunk");
     if state
         .rate_limited(
-            format!("{}:rpc", panel_id),
+            format!("{}:{}", panel_id, if upload { "upload" } else { "rpc" }),
             if upload { 2_000 } else { 120 },
             60_000,
         )
