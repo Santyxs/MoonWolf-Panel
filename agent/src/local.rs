@@ -298,6 +298,11 @@ fn resolve_safe_sync(root: &Path, rel: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// La carpeta raíz del servidor no se puede borrar, mover, renombrar ni copiar.
+fn is_server_root(path: &Path, root: &Path) -> bool {
+    root.canonicalize().is_ok_and(|root| path == root)
+}
+
 async fn resolve_safe(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let root = root.to_path_buf();
     let rel = rel.to_owned();
@@ -829,6 +834,10 @@ async fn delete_files(
                 continue;
             }
         };
+        if is_server_root(&path, &root) {
+            errors.push(format!("{rel}: no se puede eliminar la carpeta raíz"));
+            continue;
+        }
         let result = if path.is_dir() {
             tokio::fs::remove_dir_all(&path).await
         } else {
@@ -1137,6 +1146,9 @@ async fn rename_file(
         Ok(p) => p,
         Err(e) => return Ok(json_fail(&e)),
     };
+    if is_server_root(&from, &root) {
+        return Ok(json_fail("No se puede operar sobre la carpeta raíz"));
+    }
     let parent_rel = match Path::new(&body.path).parent() {
         Some(p) if !p.as_os_str().is_empty() => p.to_string_lossy().replace('\\', "/"),
         _ => String::new(),
@@ -1177,6 +1189,9 @@ async fn copy_file(
         Ok(p) => p,
         Err(e) => return Ok(json_fail(&e)),
     };
+    if is_server_root(&src, &root) {
+        return Ok(json_fail("No se puede operar sobre la carpeta raíz"));
+    }
     let dst = match resolve_safe(&root, &body.dest).await {
         Ok(p) => p,
         Err(e) => return Ok(json_fail(&e)),
@@ -1236,6 +1251,9 @@ async fn move_file(
         Ok(p) => p,
         Err(e) => return Ok(json_fail(&e)),
     };
+    if is_server_root(&src, &root) {
+        return Ok(json_fail("No se puede operar sobre la carpeta raíz"));
+    }
     let dst = match resolve_safe(&root, &body.dest).await {
         Ok(p) => p,
         Err(e) => return Ok(json_fail(&e)),
