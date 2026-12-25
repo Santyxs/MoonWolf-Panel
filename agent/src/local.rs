@@ -303,6 +303,40 @@ fn is_server_root(path: &Path, root: &Path) -> bool {
     root.canonicalize().is_ok_and(|root| path == root)
 }
 
+async fn attachment(path: &Path, name: &str, content_type: &str) -> Result<Response, StatusCode> {
+    let meta = tokio::fs::metadata(path)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", content_type)
+        .header(
+            "content-disposition",
+            format!("attachment; filename=\"{name}\""),
+        );
+    if meta.len() > 0 {
+        builder = builder.header("content-length", meta.len());
+    }
+    builder
+        .body(axum::body::Body::from_stream(file_byte_stream(file)))
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+/// Comprueba el token y devuelve la carpeta del servidor.
+async fn authed_root(st: &LocalState, headers: &HeaderMap) -> Result<PathBuf, StatusCode> {
+    let s = st.app.read().await;
+    check_auth(headers, &s.config.local_token)?;
+    Ok(s.config.server_dir.clone())
+}
+
+/// Nombre de una copia: un ZIP sin separadores de ruta.
+fn valid_backup_name(name: &str) -> bool {
+    !name.contains(['/', '\\']) && !name.contains("..") && name.to_lowercase().ends_with(".zip")
+}
+
 async fn resolve_safe(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let root = root.to_path_buf();
     let rel = rel.to_owned();
@@ -357,7 +391,7 @@ fn http_client() -> &'static reqwest::Client {
     })
 }
 
-async fn fetch_json(url: &str) -> Result<serde_json::Value, String> {
+async fn fetch_ok(url: &str) -> Result<reqwest::Response, String> {
     let resp = http_client()
         .get(url)
         .send()
@@ -366,19 +400,23 @@ async fn fetch_json(url: &str) -> Result<serde_json::Value, String> {
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status()));
     }
-    resp.json().await.map_err(|e| format!("JSON: {e}"))
+    Ok(resp)
+}
+
+async fn fetch_json(url: &str) -> Result<serde_json::Value, String> {
+    fetch_ok(url)
+        .await?
+        .json()
+        .await
+        .map_err(|e| format!("JSON: {e}"))
 }
 
 async fn fetch_text(url: &str) -> Result<String, String> {
-    let resp = http_client()
-        .get(url)
-        .send()
+    fetch_ok(url)
+        .await?
+        .text()
         .await
-        .map_err(|e| format!("HTTP: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("HTTP {}", resp.status()));
-    }
-    resp.text().await.map_err(|e| format!("text: {e}"))
+        .map_err(|e| format!("text: {e}"))
 }
 
 async fn download_to(url: &str, dest: &Path) -> Result<(), String> {
@@ -571,10 +609,7 @@ async fn list_files(
     headers: HeaderMap,
     Query(q): Query<DirQuery>,
 ) -> Result<Response, StatusCode> {
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
     if tokio::fs::metadata(&root).await.is_err() {
         let _ = tokio::fs::create_dir_all(&root).await;
@@ -668,10 +703,7 @@ async fn get_file_content(
 ) -> Result<Response, StatusCode> {
     use tokio::io::AsyncReadExt;
 
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
     let rel = q.path.unwrap_or_default();
     let path = match resolve_safe(&root, &rel).await {
@@ -726,10 +758,7 @@ async fn put_file_content(
     headers: HeaderMap,
     Json(body): Json<PutBody>,
 ) -> Result<Response, StatusCode> {
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
     let path = match resolve_safe(&root, &body.path).await {
         Ok(p) => p,
@@ -753,10 +782,7 @@ async fn download_file(
     headers: HeaderMap,
     Query(q): Query<PathQuery>,
 ) -> Result<Response, StatusCode> {
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
     let rel = q.path.unwrap_or_default();
     let path = match resolve_safe(&root, &rel).await {
@@ -767,33 +793,11 @@ async fn download_file(
         return Err(StatusCode::NOT_FOUND);
     }
 
-    let meta = tokio::fs::metadata(&path)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let file = tokio::fs::File::open(&path)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "file.bin".into());
-
-    let stream = file_byte_stream(file);
-
-    let mut builder = Response::builder()
-        .status(StatusCode::OK)
-        .header("content-type", "application/octet-stream")
-        .header(
-            "content-disposition",
-            format!("attachment; filename=\"{name}\""),
-        );
-    if meta.len() > 0 {
-        builder = builder.header("content-length", meta.len());
-    }
-    builder
-        .body(axum::body::Body::from_stream(stream))
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    attachment(&path, &name, "application/octet-stream").await
 }
 
 #[derive(Deserialize)]
@@ -807,10 +811,7 @@ async fn delete_files(
     headers: HeaderMap,
     Json(body): Json<DeleteBody>,
 ) -> Result<Response, StatusCode> {
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
     let paths: Vec<String> = body
         .items
@@ -873,10 +874,7 @@ async fn create_file(
     headers: HeaderMap,
     Json(body): Json<CreateBody>,
 ) -> Result<Response, StatusCode> {
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
     let path = match resolve_safe(&root, &body.path).await {
         Ok(p) => p,
@@ -937,10 +935,7 @@ async fn upload_chunk(
     Query(q): Query<UploadQuery>,
     body: Bytes,
 ) -> Result<Response, StatusCode> {
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
     if q.upload_id.len() < 8
         || q.upload_id.len() > 120
@@ -1133,10 +1128,7 @@ async fn rename_file(
     headers: HeaderMap,
     Json(body): Json<RenameBody>,
 ) -> Result<Response, StatusCode> {
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
     if body.new_name.contains('/') || body.new_name.contains('\\') || body.new_name.contains("..") {
         return Ok(json_fail("Nombre no válido"));
@@ -1180,10 +1172,7 @@ async fn copy_file(
     headers: HeaderMap,
     Json(body): Json<TransferBody>,
 ) -> Result<Response, StatusCode> {
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
     let src = match resolve_safe(&root, &body.path).await {
         Ok(p) => p,
@@ -1242,10 +1231,7 @@ async fn move_file(
     headers: HeaderMap,
     Json(body): Json<TransferBody>,
 ) -> Result<Response, StatusCode> {
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
     let src = match resolve_safe(&root, &body.path).await {
         Ok(p) => p,
@@ -1279,10 +1265,7 @@ async fn compress_file(
     headers: HeaderMap,
     Json(body): Json<CompressBody>,
 ) -> Result<Response, StatusCode> {
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
     let src = match resolve_safe(&root, &body.path).await {
         Ok(p) => p,
@@ -1369,10 +1352,7 @@ async fn bulk_action(
     headers: HeaderMap,
     Json(body): Json<BulkBody>,
 ) -> Result<Response, StatusCode> {
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
     if !["delete", "move", "compress"].contains(&body.action.as_str()) {
         return Ok(json_fail("Operación masiva no válida"));
@@ -1571,10 +1551,7 @@ async fn list_backups(
     State(st): State<LocalState>,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
     let dir = backups_dir(&root);
     let _ = tokio::fs::create_dir_all(&dir).await;
@@ -1623,10 +1600,7 @@ async fn create_backup(
     headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Response, StatusCode> {
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
     {
         let mut op = st.backup_operation.lock().await;
@@ -1836,15 +1810,9 @@ async fn download_backup(
     headers: HeaderMap,
     AxumPath(name): AxumPath<String>,
 ) -> Result<Response, StatusCode> {
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
-    if name.contains('/') || name.contains('\\') || name.contains("..") {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    if !name.to_lowercase().ends_with(".zip") {
+    if !valid_backup_name(&name) {
         return Err(StatusCode::FORBIDDEN);
     }
 
@@ -1853,28 +1821,7 @@ async fn download_backup(
         return Err(StatusCode::NOT_FOUND);
     }
 
-    let meta = tokio::fs::metadata(&path)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let file = tokio::fs::File::open(&path)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let stream = file_byte_stream(file);
-
-    let mut builder = Response::builder()
-        .status(StatusCode::OK)
-        .header("content-type", "application/zip")
-        .header(
-            "content-disposition",
-            format!("attachment; filename=\"{name}\""),
-        );
-    if meta.len() > 0 {
-        builder = builder.header("content-length", meta.len());
-    }
-    builder
-        .body(axum::body::Body::from_stream(stream))
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    attachment(&path, &name, "application/zip").await
 }
 
 async fn delete_backup(
@@ -1882,15 +1829,9 @@ async fn delete_backup(
     headers: HeaderMap,
     AxumPath(name): AxumPath<String>,
 ) -> Result<Response, StatusCode> {
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
-    if name.contains('/') || name.contains('\\') || name.contains("..") {
-        return Ok(json_fail("Nombre no válido"));
-    }
-    if !name.to_lowercase().ends_with(".zip") {
+    if !valid_backup_name(&name) {
         return Ok(json_fail("Nombre no válido"));
     }
 
@@ -1947,15 +1888,9 @@ async fn restore_backup(
     headers: HeaderMap,
     AxumPath(name): AxumPath<String>,
 ) -> Result<Response, StatusCode> {
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
-    if name.contains('/') || name.contains('\\') || name.contains("..") {
-        return Ok(json_fail("Nombre no válido"));
-    }
-    if !name.to_lowercase().ends_with(".zip") {
+    if !valid_backup_name(&name) {
         return Ok(json_fail("Nombre no válido"));
     }
 
@@ -2261,10 +2196,7 @@ async fn get_startup(
     State(st): State<LocalState>,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
     let mut cfg = load_startup_config(&root).await;
     let jars = list_jars(&root).await;
@@ -2333,10 +2265,7 @@ async fn save_startup(
     headers: HeaderMap,
     Json(body): Json<StartupSaveBody>,
 ) -> Result<Response, StatusCode> {
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
     let jar = match body.jar {
         Some(j) if !j.is_empty() => j,
@@ -2434,10 +2363,7 @@ async fn detect_version(
     headers: HeaderMap,
     Json(body): Json<DetectVersionBody>,
 ) -> Result<Response, StatusCode> {
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
     let cfg = load_startup_config(&root).await;
     let jar = body
@@ -2870,10 +2796,7 @@ async fn get_ports(
     State(st): State<LocalState>,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
     let props = read_properties(&root.join("server.properties")).await;
 
@@ -2956,10 +2879,7 @@ async fn save_ports(
     headers: HeaderMap,
     Json(body): Json<SavePortsBody>,
 ) -> Result<Response, StatusCode> {
-    let s = st.app.read().await;
-    check_auth(&headers, &s.config.local_token)?;
-    let root = s.config.server_dir.clone();
-    drop(s);
+    let root = authed_root(&st, &headers).await?;
 
     let server_port = match body.server_port {
         Some(p) if p >= 1 => p,

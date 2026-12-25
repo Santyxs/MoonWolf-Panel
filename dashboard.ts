@@ -710,6 +710,15 @@ function cachedApi(
   return request;
 }
 
+function loadingHtml(message: string): string {
+  return `
+    <div class="empty-state">
+      <div style="animation:spin 1s linear infinite;font-size:28px">⟳</div>
+      <div class="empty-msg">${message}</div>
+    </div>
+  `;
+}
+
 function resolveSoftLoad(
   options: SoftLoadOptions | null | undefined,
   element: Element | null | undefined,
@@ -3246,9 +3255,10 @@ function openFileContext(event: MouseEvent, name: string, type: string, path?: s
         }
       }
 
-      if (action === 'copy') {
+      if (action === 'copy' || action === 'move') {
+        const isCopy = action === 'copy';
         const dest = prompt(
-          `Ruta relativa de destino para "${name}":`,
+          `${isCopy ? 'Ruta' : 'Carpeta'} relativa de destino para "${name}":`,
           currentDir || ''
         );
 
@@ -3258,35 +3268,13 @@ function openFileContext(event: MouseEvent, name: string, type: string, path?: s
           ? `${dest.replace(/\\/g, '/').replace(/\/$/, '')}/${name}`
           : name;
 
-        const data = await postJSON('/api/files/copy', {
+        const data = await postJSON(`/api/files/${action}`, {
           path: rel,
           dest: target,
         });
 
         if (!isApiResult(data) || data.ok !== true) {
-          throw new Error(getApiError(data, 'No se pudo copiar el archivo'));
-        }
-      }
-
-      if (action === 'move') {
-        const dest = prompt(
-          `Carpeta relativa de destino para "${name}":`,
-          currentDir || ''
-        );
-
-        if (dest === null) return;
-
-        const target = dest
-          ? `${dest.replace(/\\/g, '/').replace(/\/$/, '')}/${name}`
-          : name;
-
-        const data = await postJSON('/api/files/move', {
-          path: rel,
-          dest: target,
-        });
-
-        if (!isApiResult(data) || data.ok !== true) {
-          throw new Error(getApiError(data, 'No se pudo mover el archivo'));
+          throw new Error(getApiError(data, `No se pudo ${isCopy ? 'copiar' : 'mover'} el archivo`));
         }
       }
 
@@ -4615,12 +4603,7 @@ async function openPluginVersions(plugin: PluginSearchItem | undefined): Promise
   if (metaEl) metaEl.textContent = `${String(plugin.source || '').toUpperCase()} · ${plugin.downloads || 0} descargas`;
 
   if (bodyEl) {
-    bodyEl.innerHTML = `
-      <div class="empty-state">
-        <div style="animation:spin 1s linear infinite;font-size:28px">⟳</div>
-        <div class="empty-msg">Cargando versiones...</div>
-      </div>
-    `;
+    bodyEl.innerHTML = loadingHtml('Cargando versiones...');
   }
 
   try {
@@ -4774,12 +4757,7 @@ async function loadInstalledPlugins(options: SoftLoadOptions = {}): Promise<void
 
   const soft = resolveSoftLoad(options, element);
   if (!soft) {
-    element.innerHTML = `
-      <div class="empty-state">
-        <div style="animation:spin 1s linear infinite;font-size:28px">⟳</div>
-        <div class="empty-msg">Cargando...</div>
-      </div>
-    `;
+    element.innerHTML = loadingHtml('Cargando...');
   }
 
   const rawData = await cachedApi(
@@ -5423,12 +5401,7 @@ async function loadDatabases(options: SoftLoadOptions = {}): Promise<void> {
 
   const soft = resolveSoftLoad(options, container);
   if (!soft) {
-    container.innerHTML = `
-      <div class="empty-state">
-        <div style="animation:spin 1s linear infinite;font-size:28px">⟳</div>
-        <div class="empty-msg">Conectando con MySQL...</div>
-      </div>
-    `;
+    container.innerHTML = loadingHtml('Conectando con MySQL...');
   }
 
   let status: DatabaseStatusState = { connected: false };
@@ -5897,12 +5870,7 @@ async function loadBackups(options: SoftLoadOptions = {}): Promise<void> {
 
   const soft = resolveSoftLoad(options, container);
   if (!soft) {
-    container.innerHTML = `
-      <div class="empty-state">
-        <div style="animation:spin 1s linear infinite;font-size:28px">⟳</div>
-        <div class="empty-msg">Cargando copias de seguridad...</div>
-      </div>
-    `;
+    container.innerHTML = loadingHtml('Cargando copias de seguridad...');
   }
 
   const rawData = await cachedApi('backups', '/api/backups', undefined, VIEW_CACHE_TTL_MS, Boolean(options.force));
@@ -6289,7 +6257,7 @@ async function loadPorts(options: SoftLoadOptions = {}): Promise<void> {
   const soft = resolveSoftLoad(options, element);
   if (!soft) {
     element.innerHTML =
-    '<div class="empty-state"><div style="animation:spin 1s linear infinite;font-size:28px">⟳</div><div class="empty-msg">Comprobando puertos...</div></div>';
+    loadingHtml('Comprobando puertos...');
   }
 
   try {
@@ -6484,12 +6452,7 @@ async function loadStartup(options: SoftLoadOptions = {}): Promise<void> {
 
   const soft = resolveSoftLoad(options, element);
   if (!soft) {
-    element.innerHTML = `
-    <div class="empty-state">
-      <div style="animation:spin 1s linear infinite;font-size:28px">⟳</div>
-      <div class="empty-msg">Cargando configuración...</div>
-    </div>
-  `;
+    element.innerHTML = loadingHtml('Cargando configuración...');
   }
 
   const rawStartup = await cachedApi(
