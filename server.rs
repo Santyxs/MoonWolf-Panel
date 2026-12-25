@@ -2026,7 +2026,7 @@ async fn compile_dashboard_ts() -> anyhow::Result<CompiledDashboard> {
         .await
         .map_err(|e| {
             anyhow::anyhow!(
-                "No se pudo ejecutar tsc ({e}). Asegúrate de que TypeScript 7.0.2 esté instalado (npm install -g typescript@7.0.2)."
+                "No se pudo ejecutar tsc ({e}). Asegúrate de que TypeScript 7.1.2 esté instalado (npm install -g typescript@7.1.2)."
             )
         })?;
 
