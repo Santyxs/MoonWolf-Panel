@@ -24,10 +24,13 @@
 
   --text:      #d3e0ee;
   --textSoft:  #a8bccf;
-  --muted:     #5a7188;
-  --muted2:    #7a91a8;
+  --muted:     #718aa3;
+  --muted2:    #8ba1b8;
 
   --sidebar-w: 220px;
+
+  --font-ui:   'IBM Plex Sans', system-ui, sans-serif;
+  --font-mono: 'Share Tech Mono', ui-monospace, monospace;
 
   --r-sm:   6px;
   --r-md:   10px;
@@ -77,7 +80,7 @@
 body {
   background: radial-gradient(circle at 80% -10%, rgba(0, 200, 255, .11), transparent 30rem), radial-gradient(circle at 10% 100%, rgba(0, 119, 170, .08), transparent 28rem), var(--bg);
   color: var(--text);
-  font-family: 'Share Tech Mono', ui-monospace, monospace;
+  font-family: var(--font-ui);
   font-size: var(--fs-base);
   min-height: 100vh;
   min-height: 100dvh;
@@ -152,7 +155,7 @@ select:focus:not(:focus-visible) {
   padding: 10px 18px;
   z-index: 10000;
   text-decoration: none;
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-weight: 700;
   font-size: var(--fs-sm);
   letter-spacing: 0.5px;
@@ -217,7 +220,7 @@ select:focus:not(:focus-visible) {
 }
 
 .sb-logo h1 {
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-weight: 900;
   font-size: var(--fs-md);
   letter-spacing: 2px;
@@ -380,7 +383,7 @@ select:focus:not(:focus-visible) {
 }
 
 .page-title {
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-size: var(--fs-lg);
   font-weight: 800;
   letter-spacing: 3px;
@@ -430,7 +433,7 @@ select:focus:not(:focus-visible) {
 }
 
 .panel-title {
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-size: var(--fs-base);
   font-weight: 700;
   letter-spacing: 2px;
@@ -535,7 +538,7 @@ select:focus:not(:focus-visible) {
   border-radius: var(--r-lg);
   background: var(--surface);
   color: var(--text);
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-size: var(--fs-base);
   font-weight: 700;
   letter-spacing: 2px;
@@ -624,7 +627,7 @@ a.btn-primary { text-decoration: none; }
   font-size: var(--fs-lg);
   font-weight: 700;
   color: var(--accent);
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   text-shadow: 0 0 16px rgba(0,200,255,.13);
 }
 .stat-unit  { font-size: var(--fs-xs); color: var(--muted2); }
@@ -843,7 +846,7 @@ a.btn-primary { text-decoration: none; }
 }
 .upload-progress-head strong { color: var(--text); font-size: var(--fs-sm); }
 .upload-progress-head span { display: block; color: var(--muted2); font-size: var(--fs-xs); margin-top: 3px; }
-.upload-progress-percent { color: var(--accent) !important; font-family: 'Orbitron', sans-serif; }
+.upload-progress-percent { color: var(--accent) !important; font-family: var(--font-ui); }
 .upload-progress-track { height: 8px; margin: 11px 0 8px; overflow: hidden; border-radius: 99px; background: rgba(255,255,255,.08); }
 #uploadProgressFill { height: 100%; width: 0%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), var(--green)); transition: width .2s ease; box-shadow: 0 0 10px rgba(0,200,255,.35); }
 .upload-progress-meta { color: var(--muted2); font-size: var(--fs-xs); flex-wrap: wrap; }
@@ -1002,7 +1005,7 @@ a.btn-primary { text-decoration: none; }
   background: rgba(0,255,136,0.1);
   border: 1px solid rgba(0,255,136,0.4);
   color: var(--green);
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-size: var(--fs-xs);
   font-weight: 700;
   letter-spacing: 1px;
@@ -1114,7 +1117,7 @@ a.btn-primary { text-decoration: none; }
   background: var(--surface2);
   border: 1px solid var(--border);
   color: var(--muted2);
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-size: var(--fs-xs);
   font-weight: 700;
   letter-spacing: 1.5px;
@@ -1154,7 +1157,7 @@ a.btn-primary { text-decoration: none; }
   background: var(--surface2);
   border: 1px solid var(--border2);
   color: var(--muted2);
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-size: var(--fs-xs);
   font-weight: 700;
   letter-spacing: 1px;
@@ -1183,7 +1186,7 @@ a.btn-primary { text-decoration: none; }
   background: rgba(0,200,255,0.1);
   border: 1px solid rgba(0,200,255,0.35);
   color: var(--accent);
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-size: var(--fs-xs);
   font-weight: 700;
   letter-spacing: 1.5px;
@@ -1295,7 +1298,7 @@ a.btn-primary { text-decoration: none; }
 
 .plg-src-badge {
   font-size: var(--fs-xs);
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-weight: 700;
   letter-spacing: 0.5px;
   padding: 2px 8px;
@@ -1322,7 +1325,7 @@ a.btn-primary { text-decoration: none; }
   background: var(--accentDim);
   border: 1px solid rgba(0,200,255,0.25);
   color: var(--accent);
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-size: var(--fs-xs);
   font-weight: 700;
   letter-spacing: 1px;
@@ -1377,7 +1380,7 @@ a.btn-primary { text-decoration: none; }
   border-bottom: 1px solid var(--border);
 }
 .plg-modal-title  {
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-size: var(--fs-base);
   font-weight: 800;
   letter-spacing: 1px;
@@ -1426,7 +1429,7 @@ a.btn-primary { text-decoration: none; }
 
 .plg-ver-left    { flex: 1; min-width: 0; }
 .plg-ver-number  {
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-size: var(--fs-base);
   font-weight: 700;
   color: var(--accent);
@@ -1486,7 +1489,7 @@ a.btn-primary { text-decoration: none; }
   background: rgba(0,255,136,0.08);
   border: 1px solid rgba(0,255,136,0.35);
   color: var(--green);
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-size: var(--fs-xs);
   font-weight: 700;
   letter-spacing: 1px;
@@ -1966,7 +1969,7 @@ a.btn-primary { text-decoration: none; }
 }
 .port-row:hover { border-color: var(--border2); box-shadow: var(--shadow-sm); }
 .port-num  {
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-size: var(--fs-lg);
   color: var(--accent);
   width: 70px;
@@ -2075,7 +2078,7 @@ a.btn-primary { text-decoration: none; }
   background: var(--accentDim);
   border: 1px solid rgba(0,200,255,0.4);
   color: var(--accent);
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-size: var(--fs-xs);
   font-weight: 700;
   letter-spacing: 2px;
@@ -2155,7 +2158,7 @@ a.btn-primary { text-decoration: none; }
 }
 
 .startup-toggle-title {
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-size: var(--fs-sm);
   font-weight: 700;
   letter-spacing: 0.3px;
@@ -2264,7 +2267,7 @@ a.btn-primary { text-decoration: none; }
 .settings-group-info { flex: 1; min-width: 0; }
 
 .settings-group-title {
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-size: var(--fs-sm);
   font-weight: 700;
   letter-spacing: 0.5px;
@@ -2280,7 +2283,7 @@ a.btn-primary { text-decoration: none; }
 .settings-status {
   flex-shrink: 0;
   font-size: var(--fs-xs);
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-weight: 700;
   letter-spacing: 0.5px;
   padding: 4px 10px;
@@ -2368,7 +2371,7 @@ a.btn-primary { text-decoration: none; }
   background: rgba(255,68,85,0.1);
   border: 1px solid rgba(255,68,85,0.4);
   color: var(--red);
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-size: var(--fs-xs);
   font-weight: 700;
   letter-spacing: 1px;
@@ -2419,7 +2422,7 @@ a.btn-primary { text-decoration: none; }
 }
 
 .activity-counter-num {
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-size: var(--fs-xl);
   font-weight: 800;
   color: var(--accent);
@@ -2440,7 +2443,7 @@ a.btn-primary { text-decoration: none; }
 
 .activity-filter {
   font-size: var(--fs-xs);
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-weight: 700;
   letter-spacing: 0.5px;
   padding: 3px 10px;
@@ -2520,7 +2523,7 @@ a.btn-primary { text-decoration: none; }
 .activity-badge {
   flex-shrink: 0;
   font-size: var(--fs-xs);
-  font-family: 'Orbitron', sans-serif;
+  font-family: var(--font-ui);
   font-weight: 700;
   letter-spacing: 0.5px;
   padding: 3px 8px;
@@ -2979,3 +2982,9 @@ a.btn-primary { text-decoration: none; }
   justify-content: flex-end;
   gap: 8px;
 }
+
+/* Tipografía e iconos */
+.sb-logo h1 { font-family: 'Orbitron', sans-serif; }
+.console, .cmd-input, .cmd-prefix, .quick-btn, code, pre, .breadcrumb { font-family: var(--font-mono); }
+.stat-value { font-variant-numeric: tabular-nums; }
+.sb-icon svg { display: block; width: 18px; height: 18px; }
